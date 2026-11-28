@@ -155,6 +155,16 @@ off-diagonal entries opposite in sign to the diagonal, `:absolute` uses all
 off-diagonal magnitudes, and the default `:signed_fallback` uses signed
 strength unless a row has no opposite-sign entries, then uses magnitudes.
 HMIS with classical interpolation receives the classical second-pass repair.
+
+`galerkin_storage` controls the representation used to refresh each coarse
+operator, independently of hierarchy reuse:
+
+* `:map` (default) stores a direct contribution map.
+* `:factorized` stores compact row-local maps for `B = A*P` and `C = P'*B`.
+* `:none` retains no Galerkin data beyond the level operators. It supports
+  only `reuse=:memory` and `reuse=:sparsity`.
+
+Factorized storage shares one intermediate value buffer across levels.
 """
 struct AMGOptions
     coarsening::AbstractCoarsening
@@ -171,6 +181,7 @@ struct AMGOptions
     strength_type::Symbol
     block_size::Int
     cycle::Symbol
+    galerkin_storage::Symbol
 end
 
 function AMGOptions(;
@@ -187,13 +198,16 @@ function AMGOptions(;
         max_row_sum::Real = 0.9,
         strength_type::Symbol = :signed_fallback,
         block_size::Integer = 128,
-        cycle::Symbol = :V
+        cycle::Symbol = :V,
+        galerkin_storage::Symbol = :map
     )
+    galerkin_storage in (:map, :factorized, :none) ||
+        throw(ArgumentError("galerkin_storage must be :map, :factorized, or :none"))
     return AMGOptions(
         coarsening, interpolation, smoother, Int(max_levels),
         Int(aggressive_levels), Int(aggressive_num_paths), aggressive_interpolation,
         Int(coarse_size), coarse_solver, Int(coarse_steps),
-        Float64(max_row_sum), strength_type, Int(block_size), cycle
+        Float64(max_row_sum), strength_type, Int(block_size), cycle, galerkin_storage
     )
 end
 
@@ -217,6 +231,19 @@ struct GalerkinMap{Ti, OFF, PI, AI, PJ}
     p_left::PI
     a_index::AI
     p_right::PJ
+end
+
+"""Per-row starts and zero-based destination offsets in CSR traversal order."""
+struct GalerkinProductMap{O, D}
+    offsets::O
+    destinations::D
+end
+
+struct FactorizedGalerkin{RP, L, R}
+    rowptr::RP
+    intermediate_nnz::Int
+    first::L
+    second::R
 end
 
 """Cached sparse LU state for a CPU coarse grid."""

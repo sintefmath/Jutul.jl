@@ -18,6 +18,10 @@ DILU setup currently need a host copy of the CSR pattern for scheduling.
 On accelerators, the coarse solver uses native dense LU when available;
 use `coarse_solver=:spai0` to use kernels for the coarse solve as well.
 
+`galerkin_storage=:map` keeps the direct contribution map. Use `:factorized`
+for two compact row maps. With `:none`, set any reuse mode that will be used
+(`reuse` or `reuse_partial`) to `:memory` or `:sparsity`.
+
 The other options of the AMG preconditioner correspond to the fields of
 `AMGOptions` and control various aspects of the multigrid hierarchy, such as the
 coarsening strategy, interpolation method, smoother configuration, and cycle

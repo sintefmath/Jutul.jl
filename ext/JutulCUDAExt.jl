@@ -15,6 +15,7 @@ import CUDA: KernelAdaptor
 import KernelAbstractions as KA
 
 include("cuda_sparse_lu.jl")
+include("cuda_galerkin.jl")
 
 function KASparseFactorizations.block_workgroupsize(::CUDA.CUDABackend, nblocks)
     # Small well systems distribute work across multiprocessors with one

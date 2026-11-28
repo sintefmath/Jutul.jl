@@ -759,15 +759,16 @@ function build_pmis_hierarchy(
         old_coarse = optional_property(reuse_level(reuse_levels, l + 1), :A)
         if same_p_pattern
             Pt, G = old.Pt, old.galerkin
-            coarse = galerkin!(old_coarse, current, P, G)
+            coarse = galerkin!(old_coarse, current, P, Pt, G, workspace)
         else
             off, rows, idx = pmis_transpose(
                 P.rowptr, P.colval, nothing, n, nc, backend, matrix_kernel_block_size(current),
                 workspace, optional_property(old, :Pt), tracker
             )
             Pt = TransposeMap{Ti, typeof(off), typeof(rows), typeof(idx)}(off, rows, idx)
-            coarse, G = pmis_galerkin(
-                current, P, Pt, workspace, optional_property(old, :galerkin), old_coarse, tracker
+            coarse, G, _ = galerkin_setup(
+                current, P, Pt, options.galerkin_storage, workspace,
+                optional_property(old, :galerkin), old_coarse, tracker; pmis = true
             )
         end
         push!(levels, pmis_level(current, P, Pt, G, strong, cf, cmap, options, old, tracker))

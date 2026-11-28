@@ -1267,35 +1267,14 @@ end
 function galerkin_structure(
         A::StaticSparsityMatrixCSR{Tv, Ti}, P::Prolongation{Tv, Ti},
         Pt::TransposeMap{Ti}, reuse = nothing,
-        reuse_coarse = nothing, workspace = nothing
+        reuse_coarse = nothing, workspace = SetupWorkspace(Tv, Ti);
+        storage = :map, constant = false
     ) where {Tv, Ti}
     nc = P.ncol
-    parallel = Threads.nthreads() > 1 && nc >= 4_096
-    nscratch = if parallel
-        Threads.maxthreadid()
-    else
-        1
-    end
-    marker_count = nc * nscratch
-    marker_storage = if isnothing(workspace)
-        Vector{Ti}(undef, marker_count)
-    elseif CAN_RESIZE_SHARED_ARRAY
-        resize!(workspace.markers, marker_count)
-    elseif length(workspace.markers) == marker_count
-        workspace.markers
-    else
-        # On Julia 1.10, reshape marks the backing Array as shared and it
-        # cannot subsequently be resized. Replace it when the size changes.
-        workspace.markers = Vector{Ti}(undef, marker_count)
-    end
-    fill!(marker_storage, zero(Ti))
-    markers = reshape(marker_storage, nc, nscratch)
-    scratch = if isnothing(workspace)
-        [sizehint!(Ti[], 64) for _ in 1:Threads.maxthreadid()]
-    else
-        workspace.galerkin_cols
-    end
-    row_counts = host_buffer(optional_property(workspace, :ti1), Ti, nc)
+    markers = galerkin_cpu_markers!(workspace, Ti, nc, nc)
+    fill!(markers, zero(Ti))
+    scratch = workspace.galerkin_cols
+    row_counts = host_buffer(workspace.ti1, Ti, nc)
 
     # Discover the exact sorted coarse pattern in parallel, one coarse row at a
     # time. Dense thread-local markers make duplicate removal O(1) per triple
@@ -1330,11 +1309,7 @@ function galerkin_structure(
     end
     coarse_nnz = Int(rowptr[end] - one(Ti))
     colval = host_buffer(old_colval, Ti, coarse_nnz)
-    pattern_flags = if isnothing(workspace)
-        ones(Int, Threads.maxthreadid())
-    else
-        workspace.int1
-    end
+    pattern_flags = workspace.int1
     resize!(pattern_flags, Threads.maxthreadid())
     fill!(pattern_flags, 1)
     fill!(markers, zero(Ti))
@@ -1363,6 +1338,10 @@ function galerkin_structure(
         rowptr, colval, nzval, nc, nc;
         block_size = matrix_batch_size(A), use_vendor_linalg = A.use_vendor_linalg
     )
+    if storage == :none
+        galerkin!(Ac, A, P, Pt, nothing, workspace)
+        return Ac, nothing, same_pattern
+    end
     counts = host_buffer(
         optional_property(workspace, :ti1),
         Ti, coarse_nnz; zeroed = true
@@ -1400,9 +1379,9 @@ function galerkin_structure(
     ntriples = Int(offsets[end] - one(Ti))
     cursor = counts
     copyto!(cursor, 1, offsets, 1, coarse_nnz)
-    pleft_map = host_buffer(old_left, Ti, ntriples)
+    pleft_map = constant ? nothing : host_buffer(old_left, Ti, ntriples)
     a_map = host_buffer(old_a, Ti, ntriples)
-    pright_map = host_buffer(old_right, Ti, ntriples)
+    pright_map = constant ? nothing : host_buffer(old_right, Ti, ntriples)
     with_setup_rows(nc) do II, tid
         I = Ti(II)
         @inbounds for dest in rowptr[I]:(rowptr[I + 1] - 1)
@@ -1416,9 +1395,9 @@ function galerkin_structure(
                 for pright in P.rowptr[j]:(P.rowptr[j + 1] - 1)
                     dest = markers[P.colval[pright], tid]
                     pos = cursor[dest]
-                    pleft_map[pos] = pleft
+                    pmis_store_index!(pleft_map, pos, pleft)
                     a_map[pos] = aidx
-                    pright_map[pos] = pright
+                    pmis_store_index!(pright_map, pos, pright)
                     cursor[dest] += one(Ti)
                 end
             end
@@ -1745,11 +1724,12 @@ function device_galerkin_reusing(
         M::GalerkinMap{Ti}, backend, old;
         reallocation_tracker = nothing
     ) where {Ti}
+    old = old isa GalerkinMap ? old : nothing
     o = copy_reusing(
         optional_property(old, :offsets), M.offsets, backend;
         reallocation_tracker = reallocation_tracker
     )
-    l = copy_reusing(
+    l = copy_optional_reusing(
         optional_property(old, :p_left), M.p_left, backend;
         reallocation_tracker = reallocation_tracker
     )
@@ -1757,7 +1737,7 @@ function device_galerkin_reusing(
         optional_property(old, :a_index), M.a_index, backend;
         reallocation_tracker = reallocation_tracker
     )
-    r = copy_reusing(
+    r = copy_optional_reusing(
         optional_property(old, :p_right), M.p_right, backend;
         reallocation_tracker = reallocation_tracker
     )
@@ -2136,8 +2116,10 @@ function build_hierarchy(
             old_coarse = next_stage_matrix(workspace, stage_slot)
         end
         Pt = transpose_map(P, old_Pt, workspace)
-        coarse, G, staging_pattern_match =
-            galerkin_structure(current, P, Pt, old_G, old_coarse, workspace)
+        coarse, G, staging_pattern_match = galerkin_setup(
+            current, P, Pt, options.galerkin_storage, workspace, old_G, old_coarse, nothing;
+            constant = interpolation isa ConstantInterpolation
+        )
         if cpu_backend
             pattern_matches_old = staging_pattern_match
         else
