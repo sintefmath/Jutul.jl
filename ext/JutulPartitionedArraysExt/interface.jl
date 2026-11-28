@@ -71,6 +71,8 @@ function Jutul.PArraySimulator(
     data[:distributed_solution_buffer] = pzeros(dof_partition)
     data[:model] = representative_model
     data[:main_label] = main_label
+    # Variables of the full model whose changes are reduced over the processes
+    data[:variable_change_entries] = variable_change_entries(case.model)
     psim = PArraySimulator(backend, data)
     if primary_buffer
         main_model, = get_main_model(representative_model, main_label)

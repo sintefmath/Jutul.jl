@@ -111,12 +111,74 @@ function Jutul.update_before_step!(psim::PArraySimulator, dt, forces; kwarg...)
 end
 
 function Jutul.update_after_step!(psim::PArraySimulator, dt, forces; kwarg...)
-    map(psim.storage[:simulators], forces) do sim, f
+    reports = map(psim.storage[:simulators], forces) do sim, f
         Jutul.update_after_step!(sim, dt, f; kwarg...)
-        nothing
     end
-    # TODO: Fix output for this function.
-    return missing
+    return reduce_variable_change_reports(reports, psim.storage[:variable_change_entries])
+end
+
+"""
+    variable_change_entries(model)
+
+The (submodel, variable) pairs of the full (not partitioned) `model` whose
+variable changes are reported by `update_after_step!`. The submodel is
+`nothing` if `model` is not a `MultiModel`. Used to reduce the reports in the
+same order on all processes.
+"""
+function variable_change_entries(model::Jutul.MultiModel)
+    return [(m, k) for m in Jutul.submodels_symbols(model) for (_, k) in variable_change_entries(model[m])]
+end
+
+function variable_change_entries(model)
+    vars = vcat(collect(keys(Jutul.get_primary_variables(model))), collect(keys(Jutul.get_secondary_variables(model))))
+    return [(nothing, k) for k in vars]
+end
+
+"""
+    reduce_variable_change_reports(reports, entries)
+
+Variable change statistics (see `Jutul.variable_change_report`) from
+`update_after_step!` reduced over all processes, so that
+`VariableChangeTimestepSelector` can be used with `PArraySimulator`. Maxima are
+maximized and sums and counts are summed. Each of the (submodel, variable)
+`entries` is reduced over the processes where it has statistics, so submodels
+that only exist on some processes (e.g. wells) are included. Entries without
+statistics on any process are `nothing`, as in the report of a single process.
+"""
+function reduce_variable_change_reports(reports, entries)
+    out = Jutul.JUTUL_OUTPUT_TYPE()
+    for (m, k) in entries
+        stats = map(r -> local_variable_change(r, m, k), reports)
+        stat(f, default) = map(s -> isnothing(s) ? default : f(s), stats)
+        if isnothing(m)
+            dest = out
+        else
+            dest = get!(Jutul.JUTUL_OUTPUT_TYPE, out, m)
+        end
+        num_processes = reduce(+, stat(s -> 1, 0), init = 0)
+        if num_processes == 0
+            dest[k] = nothing
+            continue
+        end
+        dx_sum = reduce(+, stat(s -> Float64(s.dx.sum), 0.0), init = 0.0)
+        dx_max = reduce(max, stat(s -> Float64(s.dx.max), 0.0), init = 0.0)
+        x_sum = reduce(+, stat(s -> Float64(s.x.sum), 0.0), init = 0.0)
+        x_max = reduce(max, stat(s -> Float64(s.x.max), 0.0), init = 0.0)
+        n = reduce(+, stat(s -> s.n, 0), init = 0)
+        dest[k] = (dx = (sum = dx_sum, max = dx_max), x = (sum = x_sum, max = x_max), n = n)
+    end
+    return out
+end
+
+# Statistics of variable k (of submodel m) on this process, or nothing
+function local_variable_change(r, m, k)
+    if !isnothing(m)
+        if !haskey(r, m)
+            return nothing
+        end
+        r = r[m]
+    end
+    return get(r, k, nothing)
 end
 
 function Jutul.get_output_state(psim::PArraySimulator)
