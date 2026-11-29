@@ -132,8 +132,11 @@ function check_galerkin_storage(backend, coarsening)
             end
             if storage == :factorized && coarsening isa PMIS
                 buffers = H.workspace.pmis_buffers
-                key = backend isa KAPreconditioners.KernelAbstractions.CPU ?
-                    :galerkin_host_values : :galerkin_device_values
+                key = if backend isa KAPreconditioners.KernelAbstractions.CPU
+                    :galerkin_host_values
+                else
+                    :galerkin_device_values
+                end
                 required = maximum(level -> level.galerkin.intermediate_nnz, H.levels[1:(end - 1)])
                 @test length(buffers[key]) >= required
                 values = buffers[key]
@@ -141,10 +144,18 @@ function check_galerkin_storage(backend, coarsening)
                 @test buffers[key] === values
             end
             check_pmis_galerkin(H)
-            modes = storage == :none ? (:sparsity, :memory) :
+            modes = if storage == :none
+                (:sparsity, :memory)
+            else
                 (:operators, :sparsity, :memory, :partial_operators, :partial_sparsity)
+            end
             for (i, reuse) in enumerate(modes)
-                @test resetup_amg!(H, isodd(i) ? B : A, reuse; n_levels_partial_keep = 1) === H
+                update = if isodd(i)
+                    B
+                else
+                    A
+                end
+                @test resetup_amg!(H, update, reuse; n_levels_partial_keep = 1) === H
                 check_pmis_galerkin(H)
             end
             if storage != :map && coarsening isa PMIS
@@ -169,8 +180,8 @@ function check_galerkin_gather(backend)
         left, right = KA.galerkin_graph(a), KA.galerkin_graph(b)
         workspace = KA.SetupWorkspace(Float64, eltype(a.colval))
         block = 128
-        src_rp, cv, slots, terms = KA.galerkin_pair_pattern(backend, block, left, right, ncol, workspace)
-        C = KA.galerkin_pair_matrix(a, src_rp, cv, ncol, nothing, nothing)
+        rp, cv, slots, terms = KA.galerkin_pair_pattern(backend, block, left, right, ncol, workspace)
+        C = KA.galerkin_pair_matrix(a, rp, cv, ncol, nothing, nothing)
         graph = KA.galerkin_graph(C)
         M = KA.galerkin_product_map(backend, block, graph, ncol, left, right, slots, terms, nothing, workspace, nothing)
         expected = A * B
@@ -181,9 +192,11 @@ function check_galerkin_gather(backend)
                 M.offsets, M.destinations, Val(block), Val(16); ndrange = nrow
             )
             @test KA.sparse_matrix(C) ≈ expected
-            starts, sources = similar(C.colval, index_type, nnz(C)), similar(C.colval, index_type, terms)
-            KA.galerkin_pack!(backend, block)(starts, sources, C.rowptr, left..., b.rowptr,
-                M.offsets, M.destinations; ndrange = nrow)
+            starts = similar(C.colval, index_type, nnz(C))
+            sources = similar(C.colval, index_type, terms)
+            KA.galerkin_pack_gather!(backend, block)(
+                starts, sources, C.rowptr, left..., b.rowptr, M.offsets, M.destinations; ndrange = nrow
+            )
             M = KA.GalerkinGatherMap(M.offsets, starts, sources)
         end
         @test eltype(M.sources) === index_type

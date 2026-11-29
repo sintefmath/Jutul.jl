@@ -156,15 +156,15 @@ off-diagonal magnitudes, and the default `:signed_fallback` uses signed
 strength unless a row has no opposite-sign entries, then uses magnitudes.
 HMIS with classical interpolation receives the classical second-pass repair.
 
-`galerkin_storage` controls the representation used to refresh each coarse
-operator, independently of hierarchy reuse:
+`galerkin_storage` chooses how to evaluate the coarse operator `C = P'*A*P`.
+The reset's `reuse` mode controls which hierarchy data carry over.
 
-* `:map` (default) stores a direct contribution map.
+* `:map` (default) groups the contributing triples by coarse entry so each
+  entry can be refreshed from its own list of indices into `A` and `P`.
 * `:factorized` stores compact row-local maps for `B = A*P` and `C = P'*B`.
-* `:none` retains no Galerkin data beyond the level operators. It supports
-  only `reuse=:memory` and `reuse=:sparsity`.
-
-Factorized storage shares one intermediate value buffer across levels.
+  Each backend shares one scratch buffer for the values of `B` across levels.
+* `:none` computes `P'*A*P` directly from the CSR arrays into the coarse
+  sparsity pattern. The supported resets are `reuse=:memory` and `reuse=:sparsity`.
 """
 struct AMGOptions
     coarsening::AbstractCoarsening
@@ -225,7 +225,11 @@ struct TransposeMap{Ti, OFF, ROW, IDX}
     p_indices::IDX
 end
 
-"""Triples grouped by coarse nonzero; enables one kernel item per output."""
+"""
+Direct contribution lists for `P'*A*P`. `offsets` delimit the triples for each
+coarse nonzero. `p_left`, `a_index`, and `p_right` index the current values of
+`P`, `A`, and `P`, respectively. Unit interpolation weights need only `a_index`.
+"""
 struct GalerkinMap{Ti, OFF, PI, AI, PJ}
     offsets::OFF
     p_left::PI
@@ -233,19 +237,31 @@ struct GalerkinMap{Ti, OFF, PI, AI, PJ}
     p_right::PJ
 end
 
-"""Per-row starts and zero-based destination offsets in CSR traversal order."""
+"""
+Scatter map for one CSR product. `offsets` delimit each row's terms in CSR
+traversal order. Each entry in `destinations` is a zero-based index within
+the corresponding output row.
+"""
 struct GalerkinProductMap{O, D}
     offsets::O
     destinations::D
 end
 
-"""Per-row starts and packed offsets into the left and right CSR rows."""
+"""
+Gather map for one CSR product. `offsets` delimit each row's terms in `sources`.
+`starts` gives a zero-based start within that slice for each output nonzero.
+If two output columns have three and one terms, their starts are `[0, 3]`.
+The next row's offset supplies the end of the last column's terms.
+Each source packs the left entry's row-local index in its upper bits and the
+right entry's row-local index in its lower bits.
+"""
 struct GalerkinGatherMap{O, P, S}
     offsets::O
     starts::P
     sources::S
 end
 
+"""Maps for `B = A*P` and `C = P'*B`, plus the CSR row pointers and size of `B`'s value buffer."""
 struct FactorizedGalerkin{RP, L, R}
     rowptr::RP
     intermediate_nnz::Int

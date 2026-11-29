@@ -1,8 +1,11 @@
-# A CSR view of the two products: A*P and P'*B. The transpose shares P's
-# values through p_indices, so numeric reuse always sees the current weights.
+# Factorized Galerkin setup applies the same CSR product to B = A*P and C = P'*B.
+# Symbolic setup needs only the row pointers and column indices of each operand.
+# During numeric updates, Pt.p_indices points into the current P values.
 galerkin_graph(A::Union{StaticSparsityMatrixCSR, Prolongation}) = (A.rowptr, A.colval)
 galerkin_graph(Pt::TransposeMap) = (Pt.offsets, Pt.fine_rows)
 
+# Count one term for each pair of entries that contributes to the product row.
+# The scan of these counts gives each row a slice for all of its terms.
 @kernel function galerkin_pair_counts!(counts, @Const(lrp), @Const(lcv), @Const(rrp))
     i = @index(Global)
     @inbounds begin
@@ -21,7 +24,8 @@ end
     )
     i = @index(Global)
     @inbounds begin
-        first = pos = slots[i]
+        first = slots[i]
+        pos = first
         for l in lrp[i]:(lrp[i + 1] - 1)
             j = lcv[l]
             for r in rrp[j]:(rrp[j + 1] - 1)
@@ -53,7 +57,12 @@ end
 end
 
 function galerkin_cpu_markers!(workspace, ::Type{Ti}, ncols, nrows) where {Ti}
-    workers = Threads.nthreads() > 1 && nrows >= 4_096 ? Threads.maxthreadid() : 1
+    # Markers are indexed by column and by the thread ID from with_setup_rows.
+    workers = if parallel_setup_rows(nrows)
+        Threads.maxthreadid()
+    else
+        1
+    end
     n = ncols * workers
     if CAN_RESIZE_SHARED_ARRAY
         resize!(workspace.markers, n)
@@ -81,7 +90,10 @@ function galerkin_pair_columns_cpu!(cols, markers, lrp, lcv, rrp, rcv, i, tid)
     return count
 end
 
-function galerkin_pair_pattern(backend::KernelAbstractions.CPU, block, left, right, ncol, workspace)
+# Both methods build the output CSR pattern and return a separate set of row
+# offsets (`slots`) for the uncombined terms. A row can have many terms for
+# each of its output columns.
+function galerkin_pair_pattern(::KernelAbstractions.CPU, block, left, right, ncol, workspace)
     lrp, lcv = left
     rrp, rcv = right
     nrow, Ti = length(lrp) - 1, eltype(rcv)
@@ -89,6 +101,8 @@ function galerkin_pair_pattern(backend::KernelAbstractions.CPU, block, left, rig
     counts = resize!(workspace.int2, nrow)
     slots = Vector{Int}(undef, nrow + 1)
     slots[1] = 1
+    # First visit each row to size the CSR arrays. The second pass writes sorted
+    # unique columns using scratch owned by the thread processing that row.
     fill!(markers, 0)
     with_setup_rows(nrow) do i, tid
         cols = workspace.galerkin_cols[tid]
@@ -121,8 +135,8 @@ function galerkin_pair_pattern(backend, block, left, right, ncol, workspace)
     slots = similar(counts)
     galerkin_pair_counts!(backend, block)(counts, lrp, lcv, rrp; ndrange = nrow)
     terms = pmis_scan!(slots, counts, backend)
-    # Only column candidates are needed for symbolic setup. Release this
-    # temporary after packing, including when the hierarchy keeps the maps.
+    # Each work item sorts and deduplicates its slice of candidate columns.
+    # Scan the resulting unique counts to lay out the final CSR rows.
     columns = KernelAbstractions.allocate(backend, Ti, terms)
     galerkin_pair_columns!(backend, block)(columns, counts, slots, lrp, lcv, rrp, rcv; ndrange = nrow)
     scan = similar(counts)
@@ -184,6 +198,8 @@ galerkin_max_row_length(rp) = maximum(diff(logical_backend_buffer(rp)); init = 0
 
 function galerkin_destination_type(rp)
     width = galerkin_max_row_length(rp)
+    # Destinations are zero-based within the output row. A 256-entry row
+    # has destinations 0 through 255.
     if width <= 256
         return UInt8
     elseif width <= 65_536
@@ -193,21 +209,44 @@ function galerkin_destination_type(rp)
     end
 end
 
-galerkin_offset_type(::Type{Ti}, terms) where {Ti} = terms < typemax(Ti) ? Ti : Int
+function galerkin_offset_type(::Type{Ti}, terms) where {Ti}
+    # The final row pointer is terms + 1 and must fit as well.
+    if terms < typemax(Ti)
+        return Ti
+    end
+    return Int
+end
 
 function galerkin_gather_types(block, nrow, nvalues, left, right, slots)
-    # Each lane reads an independent output column. The chosen team sizes
-    # only affect scheduling and do not require hardware subgroup operations.
+    # Wider rows give a group of work items enough output columns to gather
+    # independently. Small or narrow products use one work item per row.
     block >= 16 && nvalues >= max(32_768, 16 * nrow) || return nothing
     width = max(galerkin_max_row_length(left[1]), galerkin_max_row_length(right[1]))
     row_terms = galerkin_max_row_length(slots)
     width <= 65_536 && row_terms <= typemax(UInt32) || return nothing
-    source = width <= 16 ? UInt8 : width <= 256 ? UInt16 : UInt32
-    start = row_terms <= typemax(UInt8) ? UInt8 : row_terms <= typemax(UInt16) ? UInt16 : UInt32
-    return start, source
+
+    # A source pair splits its bits evenly between the two zero-based input
+    # offsets. The start type also has to hold the end cursor of the row.
+    SourcePair = if width <= 16
+        UInt8
+    elseif width <= 256
+        UInt16
+    else
+        UInt32
+    end
+    StartIndex = if row_terms <= typemax(UInt8)
+        UInt8
+    elseif row_terms <= typemax(UInt16)
+        UInt16
+    else
+        UInt32
+    end
+    return StartIndex, SourcePair
 end
 
-@kernel function galerkin_pack!(
+# Convert a row's scatter destinations into source pairs grouped by output
+# column. Reuse starts as counts, then as write cursors, while packing.
+@kernel function galerkin_pack_gather!(
         starts, sources, @Const(rp), @Const(lrp), @Const(lcv), @Const(rrp),
         @Const(offsets), @Const(destinations)
     )
@@ -215,16 +254,16 @@ end
     @inbounds begin
         base, stop = rp[i], rp[i + 1]
         first = offsets[i]
-        F, T = eltype(starts), eltype(sources)
-        bits = 4 * sizeof(T)
+        StartIndex, SourcePair = eltype(starts), eltype(sources)
+        offset_bits = 4 * sizeof(SourcePair)
         for q in base:(stop - 1)
-            starts[q] = zero(F)
+            starts[q] = zero(StartIndex)
         end
         for pos in first:(offsets[i + 1] - 1)
             q = base + destinations[pos]
-            starts[q] += one(F)
+            starts[q] += one(StartIndex)
         end
-        prefix = zero(F)
+        prefix = zero(StartIndex)
         for q in base:(stop - 1)
             count = starts[q]
             starts[q] = prefix
@@ -235,20 +274,21 @@ end
         for l in first_left:(lrp[i + 1] - 1)
             j = lcv[l]
             first_right = rrp[j]
-            code = T(l - first_left) << bits
+            left_offset = SourcePair(l - first_left) << offset_bits
             for r in first_right:(rrp[j + 1] - 1)
                 q = base + destinations[pos]
-                sources[first + starts[q]] = code | T(r - first_right)
-                starts[q] += one(F)
+                sources[first + starts[q]] = left_offset | SourcePair(r - first_right)
+                starts[q] += one(StartIndex)
                 pos += one(pos)
             end
         end
-        # Filling advances each cursor to the start of the next column.
+        # Each cursor now points just past its column's terms. Shift right to
+        # restore the starts, and set the first column's relative start to zero.
         for q in (stop - 1):-1:(base + 1)
             starts[q] = starts[q - 1]
         end
         if base < stop
-            starts[base] = zero(F)
+            starts[base] = zero(StartIndex)
         end
     end
 end
@@ -257,12 +297,21 @@ function galerkin_product_map(backend, block, graph, ncol, left, right, slots, t
     rp, cv = graph
     nrow, nvalues = length(rp) - 1, length(cv)
     host = backend isa KernelAbstractions.CPU
-    packed = host ? nothing : galerkin_gather_types(block, nrow, nvalues, left, right, slots)
-    O = galerkin_offset_type(eltype(rp), terms)
-    offsets = pmis_offsets(O, slots, backend, block, optional_property(old, :offsets), tracker)
-    scatter = isnothing(packed)
-    old_destinations = old isa GalerkinProductMap ? old.destinations : nothing
-    destinations = pmis_buffer(scatter ? old_destinations : nothing, backend, galerkin_destination_type(rp), terms, tracker)
+    packed_types = nothing
+    if !host
+        packed_types = galerkin_gather_types(block, nrow, nvalues, left, right, slots)
+    end
+    OffsetIndex = galerkin_offset_type(eltype(rp), terms)
+    offsets = pmis_offsets(OffsetIndex, slots, backend, block, optional_property(old, :offsets), tracker)
+
+    # Both formats start with a destination for each term in CSR traversal order.
+    # Only a scatter map retains that array after setup.
+    old_destinations = nothing
+    if isnothing(packed_types) && old isa GalerkinProductMap
+        old_destinations = old.destinations
+    end
+    DestinationIndex = galerkin_destination_type(rp)
+    destinations = pmis_buffer(old_destinations, backend, DestinationIndex, terms, tracker)
     args = (destinations, offsets, rp, cv, left..., right...)
     if host
         markers = galerkin_cpu_markers!(workspace, eltype(rp), ncol, nrow)
@@ -272,18 +321,27 @@ function galerkin_product_map(backend, block, graph, ncol, left, right, slots, t
     else
         galerkin_pair_map_fill!(backend, block)(args...; ndrange = nrow)
     end
-    old_gather = old isa GalerkinGatherMap ? old : nothing
-    if scatter
-        if !isnothing(old_gather)
+    # The row offsets can be reused across formats. Account for the old
+    # format's other buffers when a changed product selects a different format.
+    if isnothing(packed_types)
+        if old isa GalerkinGatherMap
             mark_backend_reallocation!(tracker, backend_buffer_bytes(old.starts) + backend_buffer_bytes(old.sources))
         end
         return GalerkinProductMap(offsets, destinations)
     end
-    mark_backend_reallocation!(tracker, backend_buffer_bytes(old_destinations))
-    F, T = packed
-    starts = pmis_buffer(optional_property(old_gather, :starts), backend, F, nvalues, tracker)
-    sources = pmis_buffer(optional_property(old_gather, :sources), backend, T, terms, tracker)
-    galerkin_pack!(backend, block)(starts, sources, rp, left..., right[1], offsets, destinations; ndrange = nrow)
+
+    old_gather = nothing
+    if old isa GalerkinGatherMap
+        old_gather = old
+    elseif old isa GalerkinProductMap
+        mark_backend_reallocation!(tracker, backend_buffer_bytes(old.destinations))
+    end
+    StartIndex, SourcePair = packed_types
+    starts = pmis_buffer(optional_property(old_gather, :starts), backend, StartIndex, nvalues, tracker)
+    sources = pmis_buffer(optional_property(old_gather, :sources), backend, SourcePair, terms, tracker)
+    galerkin_pack_gather!(backend, block)(
+        starts, sources, rp, left..., right[1], offsets, destinations; ndrange = nrow
+    )
     return GalerkinGatherMap(offsets, starts, sources)
 end
 
@@ -291,6 +349,8 @@ end
         out, base, stride, lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i
     )
     pos = @inbounds offsets[i]
+    # Match the traversal that built destinations. Global output is contiguous.
+    # Workgroup scratch interleaves the rows of the work items in the group.
     @inbounds for l in lrp[i]:(lrp[i + 1] - 1)
         j = lcv[l]
         value = galerkin_left_value(lv, galerkin_left_index(indices, l), conjugate)
@@ -321,8 +381,9 @@ end
     galerkin_mapped_row!(out, rp, lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i)
 end
 
-# Dense private accumulators in shared memory avoid repeatedly updating the
-# global value buffer. Each work item owns one row and its own scratch slots.
+# Each work item owns a row and updates private slots in workgroup memory,
+# then writes the row to global memory once. Rows wider than the scratch
+# capacity use the global accumulation path directly.
 @kernel function galerkin_shared!(
         out, @Const(rp), @Const(lrp), @Const(lcv), @Const(rrp), @Const(lv), @Const(rv),
         @Const(indices), conjugate, @Const(offsets), @Const(destinations), ::Val{B}, ::Val{W}
@@ -359,7 +420,13 @@ function galerkin_product!(backend, block, out, rp, nvalues, left, rrp, lv, rv, 
             galerkin_mapped_row!(args..., i)
         end
     elseif eltype(out) <: Union{Float32, Float64} && nrow >= 16_384 && nvalues <= 16 * nrow
-        width = nvalues <= 10 * nrow ? 16 : 32
+        # Size the scratch from the mean row width. The kernel checks each
+        # actual row width before using its share of the scratch.
+        width = if nvalues <= 10 * nrow
+            16
+        else
+            32
+        end
         workers = min(block, 2_048 ÷ width) # At most 16 KiB of local memory.
         galerkin_shared!(backend, workers)(args..., Val(workers), Val(width); ndrange = nrow)
     else
@@ -375,20 +442,26 @@ end
     lane, i = @index(Global, NTuple)
     @inbounds begin
         base, stop = rp[i], rp[i + 1]
-        first, finish = offsets[i], offsets[i + 1]
+        row_term_start = offsets[i]
+        row_term_stop = offsets[i + 1]
         first_left = lrp[i]
-        T = eltype(sources)
-        bits = 4 * sizeof(T)
-        mask = (one(T) << bits) - one(T)
+        SourcePair = eltype(sources)
+        offset_bits = 4 * sizeof(SourcePair)
+        right_mask = (one(SourcePair) << offset_bits) - one(SourcePair)
         for q in (base + lane - 1):team:(stop - 1)
-            from = first + starts[q]
-            to = q + 1 == stop ? finish : first + starts[q + 1]
+            term_start = row_term_start + starts[q]
+            # The last output column ends at the row's sentinel offset.
+            term_stop = if q + 1 == stop
+                row_term_stop
+            else
+                row_term_start + starts[q + 1]
+            end
             value = zero(eltype(out))
-            for pos in from:(to - 1)
+            for pos in term_start:(term_stop - 1)
                 pair = sources[pos]
-                l = first_left + typeof(first_left)(pair >>> bits)
+                l = first_left + typeof(first_left)(pair >>> offset_bits)
                 j = lcv[l]
-                r = rrp[j] + typeof(j)(pair & mask)
+                r = rrp[j] + typeof(j)(pair & right_mask)
                 idx = galerkin_left_index(indices, l)
                 value += galerkin_left_value(lv, idx, conjugate) * rv[r]
             end
@@ -401,7 +474,13 @@ function galerkin_product!(
         backend, block, out, rp, nvalues, left, rrp, lv, rv, indices, conjugate, M::GalerkinGatherMap
     )
     nrow = length(rp) - 1
-    team = nvalues >= 24 * nrow && block >= 32 ? 32 : 16
+    # The first launch dimension distributes columns within a row. These team
+    # sizes control scheduling, and every work item accumulates independently.
+    team = if nvalues >= 24 * nrow && block >= 32
+        32
+    else
+        16
+    end
     workgroup = (team, min(block, 128) ÷ team)
     galerkin_gather!(backend, workgroup)(
         out, rp, left..., rrp, lv, rv, indices, conjugate, M.offsets, M.starts, M.sources, Int32(team);
@@ -413,13 +492,19 @@ end
 @inline galerkin_target(::Nothing, rp, cv, i, col, tid) = device_find_column(rp, cv, i, col)
 @inline galerkin_target(markers, rp, cv, i, col, tid) = @inbounds markers[col, tid]
 
+# Multiply P'*A*P directly over the known coarse pattern. Host map setup also
+# passes counts to size the lists of contributing triples for each entry.
 @inline function galerkin_direct_row!(
         out, rp, cv, trp, rows, indices, arp, acv, a, prp, pcv, p, i, markers, tid, counts
     )
     @inbounds for q in rp[i]:(rp[i + 1] - 1)
         out[q] = zero(eltype(out))
-        isnothing(markers) || (markers[cv[q], tid] = q)
-        isnothing(counts) || (counts[q] = zero(eltype(counts)))
+        if !isnothing(markers)
+            markers[cv[q], tid] = q
+        end
+        if !isnothing(counts)
+            counts[q] = zero(eltype(counts))
+        end
     end
     @inbounds for t in trp[i]:(trp[i + 1] - 1)
         r = rows[t]
@@ -430,7 +515,9 @@ end
             for s in prp[j]:(prp[j + 1] - 1)
                 q = galerkin_target(markers, rp, cv, i, pcv[s], tid)
                 out[q] += left_a * p[s]
-                isnothing(counts) || (counts[q] += one(eltype(counts)))
+                if !isnothing(counts)
+                    counts[q] += one(eltype(counts))
+                end
             end
         end
     end
@@ -467,7 +554,11 @@ galerkin!(C, A, P, Pt, G::GalerkinMap, workspace) = galerkin!(C, A, P, G)
 function galerkin_values!(workspace, backend, ::Type{T}, n) where {T}
     # Each level consumes A*P before the next level starts. Keep one buffer
     # at its high-water mark and give staged host setup its own backend slot.
-    key = backend isa KernelAbstractions.CPU ? :galerkin_host_values : :galerkin_device_values
+    key = if backend isa KernelAbstractions.CPU
+        :galerkin_host_values
+    else
+        :galerkin_device_values
+    end
     buffer = get(workspace.pmis_buffers, key, nothing)
     if isnothing(buffer) || length(buffer) < n
         buffer = reusable_buffer(pmis_buffer(buffer, backend, T, n, nothing))
@@ -492,7 +583,9 @@ end
 
 function galerkin_setup(A, P, Pt, storage, workspace, old, old_coarse, tracker; pmis = false, constant = false)
     if storage == :map
-        old = old isa GalerkinMap ? old : nothing
+        if !(old isa GalerkinMap)
+            old = nothing
+        end
         if pmis
             C, G = pmis_galerkin(A, P, Pt, workspace, old, old_coarse, tracker)
             return C, G, false
@@ -502,37 +595,54 @@ function galerkin_setup(A, P, Pt, storage, workspace, old, old_coarse, tracker; 
         return galerkin_structure(A, P, Pt, old, old_coarse, workspace; storage, constant)
     end
     backend, block = matrix_backend(A), matrix_kernel_block_size(A)
-    ag, pg, tg = galerkin_graph(A), galerkin_graph(P), galerkin_graph(Pt)
-    brp, bcv, first_slots, first_terms = galerkin_pair_pattern(backend, block, ag, pg, P.ncol, workspace)
-    bg = (brp, bcv)
-    rp, cv, second_slots, second_terms = galerkin_pair_pattern(backend, block, tg, bg, P.ncol, workspace)
+    a_graph = galerkin_graph(A)
+    p_graph = galerkin_graph(P)
+    pt_graph = galerkin_graph(Pt)
+    intermediate_rp, intermediate_cv, first_slots, first_terms = galerkin_pair_pattern(
+        backend, block, a_graph, p_graph, P.ncol, workspace
+    )
+    intermediate_graph = (intermediate_rp, intermediate_cv)
+    rp, cv, second_slots, second_terms = galerkin_pair_pattern(
+        backend, block, pt_graph, intermediate_graph, P.ncol, workspace
+    )
+    # CPU hierarchy setup uses this flag to carry its CSR pattern forward.
+    # Compare against the old pattern before copying into its buffers.
     same_pattern = !pmis && !isnothing(old_coarse) && size(old_coarse) == (P.ncol, P.ncol) &&
         length(old_coarse.colval) == length(cv) && same_prefix(rp, old_coarse.rowptr, length(rp)) &&
         same_prefix(cv, old_coarse.colval, length(cv))
     C = galerkin_pair_matrix(A, rp, cv, P.ncol, old_coarse, tracker)
     if storage == :none
+        # PMIS uses the two products to discover the pattern on the matrix
+        # backend. Numeric updates use the resulting coarse CSR directly.
         galerkin!(C, A, P, Pt, nothing, workspace)
         return C, nothing, same_pattern
     end
-    old = old isa FactorizedGalerkin ? old : nothing
+    if !(old isa FactorizedGalerkin)
+        old = nothing
+    end
     first = galerkin_product_map(
-        backend, block, bg, P.ncol, ag, pg, first_slots, first_terms,
+        backend, block, intermediate_graph, P.ncol, a_graph, p_graph, first_slots, first_terms,
         optional_property(old, :first), workspace, tracker
     )
     second = galerkin_product_map(
-        backend, block, galerkin_graph(C), P.ncol, tg, bg, second_slots, second_terms,
+        backend, block, galerkin_graph(C), P.ncol, pt_graph, intermediate_graph, second_slots, second_terms,
         optional_property(old, :second), workspace, tracker
     )
     if !isnothing(old)
-        brp = copy_reusing(old.rowptr, brp, backend; reallocation_tracker = tracker)
+        intermediate_rp = copy_reusing(old.rowptr, intermediate_rp, backend; reallocation_tracker = tracker)
     end
-    G = FactorizedGalerkin(brp, length(bcv), first, second)
+    # The maps encode all numeric destinations and sources. The intermediate
+    # row pointers still delimit the rows of A*P for the second product.
+    G = FactorizedGalerkin(intermediate_rp, length(intermediate_cv), first, second)
     galerkin!(C, A, P, Pt, G, workspace)
     return C, G, same_pattern
 end
 
 function device_galerkin_reusing(G::FactorizedGalerkin, backend, old; reallocation_tracker = nothing)
-    old = old isa FactorizedGalerkin ? old : nothing
+    # Staged setup builds scatter maps on the host before transferring them.
+    if !(old isa FactorizedGalerkin)
+        old = nothing
+    end
     rp = copy_reusing(optional_property(old, :rowptr), G.rowptr, backend; reallocation_tracker)
     first = device_galerkin_reusing(G.first, backend, optional_property(old, :first); reallocation_tracker)
     second = device_galerkin_reusing(G.second, backend, optional_property(old, :second); reallocation_tracker)

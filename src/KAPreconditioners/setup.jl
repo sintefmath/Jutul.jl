@@ -1037,8 +1037,10 @@ function select_interpolation_candidates!(
     return candidate_count(vals, interpolation)
 end
 
+parallel_setup_rows(n) = Threads.nthreads() > 1 && n >= 4_096
+
 function with_setup_rows(f, n::Int)
-    if Threads.nthreads() > 1 && n >= 4_096
+    if parallel_setup_rows(n)
         @batch for i in 1:n
             f(i, Threads.threadid())
         end
@@ -1342,6 +1344,8 @@ function galerkin_structure(
         galerkin!(Ac, A, P, Pt, nothing, workspace)
         return Ac, nothing, same_pattern
     end
+    # Evaluate each coarse entry and count the contributing triples. Scanning
+    # the counts gives each entry a contiguous slice of the direct map.
     counts = host_buffer(workspace.ti1, Ti, coarse_nnz)
     with_setup_rows(nc) do i, tid
         galerkin_direct_row!(
@@ -1362,9 +1366,15 @@ function galerkin_structure(
     ntriples = Int(offsets[end] - one(Ti))
     cursor = counts
     copyto!(cursor, 1, offsets, 1, coarse_nnz)
-    pleft_map = constant ? nothing : host_buffer(old_left, Ti, ntriples)
     a_map = host_buffer(old_a, Ti, ntriples)
-    pright_map = constant ? nothing : host_buffer(old_right, Ti, ntriples)
+    pleft_map = nothing
+    pright_map = nothing
+    # Piecewise-constant interpolation has unit stored weights. Each term in
+    # its map needs only the index of the fine matrix value.
+    if !constant
+        pleft_map = host_buffer(old_left, Ti, ntriples)
+        pright_map = host_buffer(old_right, Ti, ntriples)
+    end
     with_setup_rows(nc) do II, tid
         I = Ti(II)
         @inbounds for dest in rowptr[I]:(rowptr[I + 1] - 1)
@@ -1707,7 +1717,9 @@ function device_galerkin_reusing(
         M::GalerkinMap{Ti}, backend, old;
         reallocation_tracker = nothing
     ) where {Ti}
-    old = old isa GalerkinMap ? old : nothing
+    if !(old isa GalerkinMap)
+        old = nothing
+    end
     o = copy_reusing(
         optional_property(old, :offsets), M.offsets, backend;
         reallocation_tracker = reallocation_tracker
