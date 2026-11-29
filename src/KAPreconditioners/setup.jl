@@ -1333,7 +1333,7 @@ function galerkin_structure(
     end
     same_pattern = same_pattern && all(==(1), pattern_flags)
 
-    nzval = host_buffer(old_nzval, Tv, coarse_nnz; zeroed = true)
+    nzval = host_buffer(old_nzval, Tv, coarse_nnz)
     Ac = csr_matrix(
         rowptr, colval, nzval, nc, nc;
         block_size = matrix_batch_size(A), use_vendor_linalg = A.use_vendor_linalg
@@ -1342,29 +1342,12 @@ function galerkin_structure(
         galerkin!(Ac, A, P, Pt, nothing, workspace)
         return Ac, nothing, same_pattern
     end
-    counts = host_buffer(
-        optional_property(workspace, :ti1),
-        Ti, coarse_nnz; zeroed = true
-    )
-    with_setup_rows(nc) do II, tid
-        I = Ti(II)
-        @inbounds for dest in rowptr[I]:(rowptr[I + 1] - 1)
-            markers[colval[dest], tid] = dest
-        end
-        @inbounds for q in Pt.offsets[I]:(Pt.offsets[I + 1] - 1)
-            i = Pt.fine_rows[q]
-            pleft = Pt.p_indices[q]
-            left_value = conj(P.nzval[pleft])
-            for aidx in nzrange(A, i)
-                j = A.colval[aidx]
-                left_a = left_value * A.nzval[aidx]
-                for pright in P.rowptr[j]:(P.rowptr[j + 1] - 1)
-                    dest = markers[P.colval[pright], tid]
-                    counts[dest] += one(Ti)
-                    nzval[dest] += left_a * P.nzval[pright]
-                end
-            end
-        end
+    counts = host_buffer(workspace.ti1, Ti, coarse_nnz)
+    with_setup_rows(nc) do i, tid
+        galerkin_direct_row!(
+            nzval, rowptr, colval, Pt.offsets, Pt.fine_rows, Pt.p_indices,
+            A.rowptr, A.colval, A.nzval, P.rowptr, P.colval, P.nzval, i, markers, tid, counts
+        )
     end
 
     old_offsets = optional_property(reuse, :offsets)

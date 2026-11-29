@@ -239,6 +239,13 @@ struct GalerkinProductMap{O, D}
     destinations::D
 end
 
+"""Per-row starts and packed offsets into the left and right CSR rows."""
+struct GalerkinGatherMap{O, P, S}
+    offsets::O
+    starts::P
+    sources::S
+end
+
 struct FactorizedGalerkin{RP, L, R}
     rowptr::RP
     intermediate_nnz::Int

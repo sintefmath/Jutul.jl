@@ -159,7 +159,7 @@ function check_galerkin_storage(backend, coarsening)
     return nothing
 end
 
-function check_cuda_galerkin_gather(backend)
+function check_galerkin_gather(backend)
     KA = KAPreconditioners
     for (ncol, index_type) in ((16, UInt8), (128, UInt16))
         nrow = 32_768 ÷ ncol
@@ -173,13 +173,26 @@ function check_cuda_galerkin_gather(backend)
         C = KA.galerkin_pair_matrix(a, src_rp, cv, ncol, nothing, nothing)
         graph = KA.galerkin_graph(C)
         M = KA.galerkin_product_map(backend, block, graph, ncol, left, right, slots, terms, nothing, workspace, nothing)
+        expected = A * B
+        if backend isa KA.KernelAbstractions.CPU
+            # Exercise the workgroup kernels through KA on a non-CUDA backend.
+            KA.galerkin_shared!(backend, block)(
+                C.nzval, C.rowptr, left..., b.rowptr, a.nzval, b.nzval, nothing, Val(false),
+                M.offsets, M.destinations, Val(block), Val(16); ndrange = nrow
+            )
+            @test KA.sparse_matrix(C) ≈ expected
+            starts, sources = similar(C.colval, index_type, nnz(C)), similar(C.colval, index_type, terms)
+            KA.galerkin_pack!(backend, block)(starts, sources, C.rowptr, left..., b.rowptr,
+                M.offsets, M.destinations; ndrange = nrow)
+            M = KA.GalerkinGatherMap(M.offsets, starts, sources)
+        end
         @test eltype(M.sources) === index_type
         @test eltype(M.starts) === index_type
         KA.galerkin_product!(
             backend, block, C.nzval, C.rowptr, nnz(C), left, b.rowptr,
             a.nzval, b.nzval, nothing, Val(false), M
         )
-        @test KA.sparse_matrix(C) ≈ A * B
+        @test KA.sparse_matrix(C) ≈ expected
     end
     return nothing
 end
@@ -193,6 +206,7 @@ end
     @test KAPreconditioners.galerkin_destination_type(Int32[1, 65_538]) == Int32
     @test KAPreconditioners.galerkin_offset_type(Int32, typemax(Int32)) == Int
     backend = KAPreconditioners.KernelAbstractions.CPU()
+    check_galerkin_gather(backend)
     check_galerkin_storage(backend, HMIS())
     check_galerkin_storage(backend, PMIS())
     check_galerkin_storage(backend, Aggregation())
@@ -226,7 +240,7 @@ if Base.find_package("CUDA") !== nothing
         end
         @testset "Galerkin storage on CUDA" begin
             backend = CUDA.CUDABackend()
-            check_cuda_galerkin_gather(backend)
+            check_galerkin_gather(backend)
             check_galerkin_storage(backend, PMIS())
             check_galerkin_storage(backend, HMIS())
             check_galerkin_storage(backend, Aggregation())

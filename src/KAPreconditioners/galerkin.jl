@@ -195,20 +195,76 @@ end
 
 galerkin_offset_type(::Type{Ti}, terms) where {Ti} = terms < typemax(Ti) ? Ti : Int
 
-function galerkin_product_map(backend, block, graph, ncol, left, right, slots, terms, old, workspace, tracker)
-    return galerkin_scatter_map(backend, block, graph, ncol, left, right, slots, terms, old, workspace, tracker)
+function galerkin_gather_types(block, nrow, nvalues, left, right, slots)
+    # Each lane reads an independent output column. The chosen team sizes
+    # only affect scheduling and do not require hardware subgroup operations.
+    block >= 16 && nvalues >= max(32_768, 16 * nrow) || return nothing
+    width = max(galerkin_max_row_length(left[1]), galerkin_max_row_length(right[1]))
+    row_terms = galerkin_max_row_length(slots)
+    width <= 65_536 && row_terms <= typemax(UInt32) || return nothing
+    source = width <= 16 ? UInt8 : width <= 256 ? UInt16 : UInt32
+    start = row_terms <= typemax(UInt8) ? UInt8 : row_terms <= typemax(UInt16) ? UInt16 : UInt32
+    return start, source
 end
 
-function galerkin_scatter_map(backend, block, graph, ncol, left, right, slots, terms, old, workspace, tracker)
-    old = old isa GalerkinProductMap ? old : nothing
+@kernel function galerkin_pack!(
+        starts, sources, @Const(rp), @Const(lrp), @Const(lcv), @Const(rrp),
+        @Const(offsets), @Const(destinations)
+    )
+    i = @index(Global)
+    @inbounds begin
+        base, stop = rp[i], rp[i + 1]
+        first = offsets[i]
+        F, T = eltype(starts), eltype(sources)
+        bits = 4 * sizeof(T)
+        for q in base:(stop - 1)
+            starts[q] = zero(F)
+        end
+        for pos in first:(offsets[i + 1] - 1)
+            q = base + destinations[pos]
+            starts[q] += one(F)
+        end
+        prefix = zero(F)
+        for q in base:(stop - 1)
+            count = starts[q]
+            starts[q] = prefix
+            prefix += count
+        end
+        pos = first
+        first_left = lrp[i]
+        for l in first_left:(lrp[i + 1] - 1)
+            j = lcv[l]
+            first_right = rrp[j]
+            code = T(l - first_left) << bits
+            for r in first_right:(rrp[j + 1] - 1)
+                q = base + destinations[pos]
+                sources[first + starts[q]] = code | T(r - first_right)
+                starts[q] += one(F)
+                pos += one(pos)
+            end
+        end
+        # Filling advances each cursor to the start of the next column.
+        for q in (stop - 1):-1:(base + 1)
+            starts[q] = starts[q - 1]
+        end
+        if base < stop
+            starts[base] = zero(F)
+        end
+    end
+end
+
+function galerkin_product_map(backend, block, graph, ncol, left, right, slots, terms, old, workspace, tracker)
     rp, cv = graph
-    nrow = length(rp) - 1
+    nrow, nvalues = length(rp) - 1, length(cv)
+    host = backend isa KernelAbstractions.CPU
+    packed = host ? nothing : galerkin_gather_types(block, nrow, nvalues, left, right, slots)
     O = galerkin_offset_type(eltype(rp), terms)
     offsets = pmis_offsets(O, slots, backend, block, optional_property(old, :offsets), tracker)
-    T = galerkin_destination_type(rp)
-    destinations = pmis_buffer(optional_property(old, :destinations), backend, T, terms, tracker)
+    scatter = isnothing(packed)
+    old_destinations = old isa GalerkinProductMap ? old.destinations : nothing
+    destinations = pmis_buffer(scatter ? old_destinations : nothing, backend, galerkin_destination_type(rp), terms, tracker)
     args = (destinations, offsets, rp, cv, left..., right...)
-    if backend isa KernelAbstractions.CPU
+    if host
         markers = galerkin_cpu_markers!(workspace, eltype(rp), ncol, nrow)
         with_setup_rows(nrow) do i, tid
             galerkin_map_row!(args..., i, markers, tid)
@@ -216,27 +272,45 @@ function galerkin_scatter_map(backend, block, graph, ncol, left, right, slots, t
     else
         galerkin_pair_map_fill!(backend, block)(args...; ndrange = nrow)
     end
-    return GalerkinProductMap(offsets, destinations)
+    old_gather = old isa GalerkinGatherMap ? old : nothing
+    if scatter
+        if !isnothing(old_gather)
+            mark_backend_reallocation!(tracker, backend_buffer_bytes(old.starts) + backend_buffer_bytes(old.sources))
+        end
+        return GalerkinProductMap(offsets, destinations)
+    end
+    mark_backend_reallocation!(tracker, backend_buffer_bytes(old_destinations))
+    F, T = packed
+    starts = pmis_buffer(optional_property(old_gather, :starts), backend, F, nvalues, tracker)
+    sources = pmis_buffer(optional_property(old_gather, :sources), backend, T, terms, tracker)
+    galerkin_pack!(backend, block)(starts, sources, rp, left..., right[1], offsets, destinations; ndrange = nrow)
+    return GalerkinGatherMap(offsets, starts, sources)
 end
 
-@inline function galerkin_mapped_row!(out, rp, lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i)
-    @inbounds begin
-        base = rp[i]
-        for q in base:(rp[i + 1] - 1)
-            out[q] = zero(eltype(out))
-        end
-        pos = offsets[i]
-        for l in lrp[i]:(lrp[i + 1] - 1)
-            j = lcv[l]
-            value = galerkin_left_value(lv, galerkin_left_index(indices, l), conjugate)
-            for r in rrp[j]:(rrp[j + 1] - 1)
-                q = base + destinations[pos]
-                out[q] += value * rv[r]
-                pos += one(pos)
-            end
+@inline function galerkin_accumulate_mapped!(
+        out, base, stride, lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i
+    )
+    pos = @inbounds offsets[i]
+    @inbounds for l in lrp[i]:(lrp[i + 1] - 1)
+        j = lcv[l]
+        value = galerkin_left_value(lv, galerkin_left_index(indices, l), conjugate)
+        for r in rrp[j]:(rrp[j + 1] - 1)
+            q = base + stride * destinations[pos]
+            out[q] += value * rv[r]
+            pos += one(pos)
         end
     end
     return nothing
+end
+
+@inline function galerkin_mapped_row!(out, rp, lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i)
+    base = @inbounds rp[i]
+    @inbounds for q in base:(rp[i + 1] - 1)
+        out[q] = zero(eltype(out))
+    end
+    return galerkin_accumulate_mapped!(
+        out, base, one(base), lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i
+    )
 end
 
 @kernel function galerkin_mapped_numeric!(
@@ -247,9 +321,34 @@ end
     galerkin_mapped_row!(out, rp, lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i)
 end
 
-function launch_mapped_galerkin!(backend, block, args, nrow, nvalues)
-    galerkin_mapped_numeric!(backend, block)(args...; ndrange = nrow)
-    return nothing
+# Dense private accumulators in shared memory avoid repeatedly updating the
+# global value buffer. Each work item owns one row and its own scratch slots.
+@kernel function galerkin_shared!(
+        out, @Const(rp), @Const(lrp), @Const(lcv), @Const(rrp), @Const(lv), @Const(rv),
+        @Const(indices), conjugate, @Const(offsets), @Const(destinations), ::Val{B}, ::Val{W}
+    ) where {B, W}
+    i = @index(Global)
+    lane = @index(Local)
+    accum = @localmem eltype(out) (B * W,)
+    @inbounds begin
+        base = rp[i]
+        width = rp[i + 1] - base
+        if width <= W
+            for q in 0:(width - 1)
+                accum[lane + B * q] = zero(eltype(out))
+            end
+            galerkin_accumulate_mapped!(
+                accum, lane, typeof(lane)(B), lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i
+            )
+            for q in 0:(width - 1)
+                out[base + q] = accum[lane + B * q]
+            end
+        else
+            galerkin_mapped_row!(
+                out, rp, lrp, lcv, rrp, lv, rv, indices, conjugate, offsets, destinations, i
+            )
+        end
+    end
 end
 
 function galerkin_product!(backend, block, out, rp, nvalues, left, rrp, lv, rv, indices, conjugate, M::GalerkinProductMap)
@@ -259,29 +358,69 @@ function galerkin_product!(backend, block, out, rp, nvalues, left, rrp, lv, rv, 
         with_setup_rows(nrow) do i, _
             galerkin_mapped_row!(args..., i)
         end
+    elseif eltype(out) <: Union{Float32, Float64} && nrow >= 16_384 && nvalues <= 16 * nrow
+        width = nvalues <= 10 * nrow ? 16 : 32
+        workers = min(block, 2_048 ÷ width) # At most 16 KiB of local memory.
+        galerkin_shared!(backend, workers)(args..., Val(workers), Val(width); ndrange = nrow)
     else
-        launch_mapped_galerkin!(backend, block, args, nrow, nvalues)
+        galerkin_mapped_numeric!(backend, block)(args...; ndrange = nrow)
     end
+    return out
+end
+
+@kernel function galerkin_gather!(
+        out, @Const(rp), @Const(lrp), @Const(lcv), @Const(rrp), @Const(lv), @Const(rv),
+        @Const(indices), conjugate, @Const(offsets), @Const(starts), @Const(sources), team
+    )
+    lane, i = @index(Global, NTuple)
+    @inbounds begin
+        base, stop = rp[i], rp[i + 1]
+        first, finish = offsets[i], offsets[i + 1]
+        first_left = lrp[i]
+        T = eltype(sources)
+        bits = 4 * sizeof(T)
+        mask = (one(T) << bits) - one(T)
+        for q in (base + lane - 1):team:(stop - 1)
+            from = first + starts[q]
+            to = q + 1 == stop ? finish : first + starts[q + 1]
+            value = zero(eltype(out))
+            for pos in from:(to - 1)
+                pair = sources[pos]
+                l = first_left + typeof(first_left)(pair >>> bits)
+                j = lcv[l]
+                r = rrp[j] + typeof(j)(pair & mask)
+                idx = galerkin_left_index(indices, l)
+                value += galerkin_left_value(lv, idx, conjugate) * rv[r]
+            end
+            out[q] = value
+        end
+    end
+end
+
+function galerkin_product!(
+        backend, block, out, rp, nvalues, left, rrp, lv, rv, indices, conjugate, M::GalerkinGatherMap
+    )
+    nrow = length(rp) - 1
+    team = nvalues >= 24 * nrow && block >= 32 ? 32 : 16
+    workgroup = (team, min(block, 128) ÷ team)
+    galerkin_gather!(backend, workgroup)(
+        out, rp, left..., rrp, lv, rv, indices, conjugate, M.offsets, M.starts, M.sources, Int32(team);
+        ndrange = (team, nrow)
+    )
     return out
 end
 
 @inline galerkin_target(::Nothing, rp, cv, i, col, tid) = device_find_column(rp, cv, i, col)
 @inline galerkin_target(markers, rp, cv, i, col, tid) = @inbounds markers[col, tid]
 
-@inline function galerkin_clear_row!(out, rp, cv, i, markers, tid)
-    @inbounds for q in rp[i]:(rp[i + 1] - 1)
-        if !isnothing(markers)
-            markers[cv[q], tid] = q
-        end
-        out[q] = zero(eltype(out))
-    end
-    return nothing
-end
-
 @inline function galerkin_direct_row!(
-        out, rp, cv, trp, rows, indices, arp, acv, a, prp, pcv, p, i, markers, tid
+        out, rp, cv, trp, rows, indices, arp, acv, a, prp, pcv, p, i, markers, tid, counts
     )
-    galerkin_clear_row!(out, rp, cv, i, markers, tid)
+    @inbounds for q in rp[i]:(rp[i + 1] - 1)
+        out[q] = zero(eltype(out))
+        isnothing(markers) || (markers[cv[q], tid] = q)
+        isnothing(counts) || (counts[q] = zero(eltype(counts)))
+    end
     @inbounds for t in trp[i]:(trp[i + 1] - 1)
         r = rows[t]
         left = conj(p[indices[t]])
@@ -291,6 +430,7 @@ end
             for s in prp[j]:(prp[j + 1] - 1)
                 q = galerkin_target(markers, rp, cv, i, pcv[s], tid)
                 out[q] += left_a * p[s]
+                isnothing(counts) || (counts[q] += one(eltype(counts)))
             end
         end
     end
@@ -302,7 +442,7 @@ end
         @Const(arp), @Const(acv), @Const(a), @Const(prp), @Const(pcv), @Const(p)
     )
     i = @index(Global)
-    galerkin_direct_row!(out, rp, cv, trp, rows, indices, arp, acv, a, prp, pcv, p, i, nothing, 0)
+    galerkin_direct_row!(out, rp, cv, trp, rows, indices, arp, acv, a, prp, pcv, p, i, nothing, 0, nothing)
 end
 
 function galerkin!(C, A, P, Pt, ::Nothing, workspace)
@@ -314,7 +454,7 @@ function galerkin!(C, A, P, Pt, ::Nothing, workspace)
     if backend isa KernelAbstractions.CPU
         markers = galerkin_cpu_markers!(workspace, eltype(C.colval), size(C, 2), size(C, 1))
         with_setup_rows(size(C, 1)) do i, tid
-            galerkin_direct_row!(args..., i, markers, tid)
+            galerkin_direct_row!(args..., i, markers, tid, nothing)
         end
     else
         galerkin_direct_numeric!(backend, block)(args...; ndrange = size(C, 1))
