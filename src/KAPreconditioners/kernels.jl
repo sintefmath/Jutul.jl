@@ -70,8 +70,10 @@ end
         # strength. A signed row sum would erase same-sign connections
         # precisely when signed_fallback switches to absolute strength.
         weakened = max_row_sum < one(max_row_sum) && !iszero(diag) &&
-            (use_signed ? abs(row_sum) > abs(diag) * max_row_sum :
-                absolute_row_sum < abs(diag) * (2 - max_row_sum))
+            (
+            use_signed ? abs(row_sum) > abs(diag) * max_row_sum :
+                absolute_row_sum < abs(diag) * (2 - max_row_sum)
+        )
         if weakened
             @inbounds for k in rp[i]:(rp[i + 1] - 1)
                 strong[k] = false
