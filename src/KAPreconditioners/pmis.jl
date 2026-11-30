@@ -31,7 +31,8 @@ end
 
 function pmis_scan!(offsets, counts, backend)
     cumsum!(logical_backend_buffer(offsets), counts)
-    last = Vector{eltype(counts)}(undef, 1)
+    # The scan may use wider offsets than its per-column atomic counters.
+    last = Vector{eltype(offsets)}(undef, 1)
     synchronize_backend(backend)
     copyto!(last, 1, logical_backend_buffer(offsets), length(counts), 1)
     return Int(last[1] - 1)
@@ -70,7 +71,11 @@ function pmis_transpose(
         rp, cv, mask, nrow, ncol, backend, block, workspace, old, tracker
     )
     Ti = eltype(cv)
-    counts = pmis_scratch!(workspace, :transpose_counts, backend, Int, ncol + 1, tracker)
+    # A column's count is bounded by the CSR nonzero count, so its index type
+    # is sufficient. In particular, Int32 CSR must not require Int64 atomic
+    # adds, which Metal does not support. Keep cumulative offsets wide below.
+    CountIndex = promote_type(Ti, Int32)
+    counts = pmis_scratch!(workspace, :transpose_counts, backend, CountIndex, ncol + 1, tracker)
     fill!(counts, 0)
     # Shift the row counts by one and start the inclusive scan at one for CSR.
     fill_kernel!(backend, block)(counts, 1, 1; ndrange = 1)
