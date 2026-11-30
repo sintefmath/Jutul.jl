@@ -416,7 +416,10 @@ function galerkin_product!(backend, block, out, rp, nvalues, left, rrp, lv, rv, 
     args = (out, rp, left..., rrp, lv, rv, indices, conjugate, M.offsets, M.destinations)
     nrow = length(rp) - 1
     if backend isa KernelAbstractions.CPU
-        with_setup_rows(nrow) do i, _
+        # Numeric product rows can contain substantial work even on coarse
+        # grids. Use the numeric batching threshold rather than the symbolic
+        # setup's 4096-row cutoff, retaining the same maps and workspace.
+        foreach_cpu_row(nrow, 128) do i
             galerkin_mapped_row!(args..., i)
         end
     elseif eltype(out) <: Union{Float32, Float64} && nrow >= 16_384 && nvalues <= 16 * nrow
