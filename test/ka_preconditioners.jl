@@ -197,7 +197,7 @@ end
             # Exercise the shared setup kernel as well as the CPU row loop.
             d = fill(T(NaN), 4)
             KAPreconditioners.spai0_setup_kernel!(CPU(), 128)(
-                d, C.rowptr, C.colval, C.nzval, T(0.7), 4; ndrange = 4
+                d, C.rowptr, C.colval, C.nzval, T(0.7), state.scaling, 4; ndrange = 4
             )
             KernelAbstractions.synchronize(CPU())
             @test scale .* d ≈ expected
@@ -232,7 +232,7 @@ end
         if T <: Integer
             coefficients = zeros(T, 2)
             KAPreconditioners.spai0_setup_kernel!(CPU(), 128)(
-                coefficients, C.rowptr, C.colval, C.nzval, one(T), 2; ndrange = 2
+                coefficients, C.rowptr, C.colval, C.nzval, one(T), state.scaling, 2; ndrange = 2
             )
             KernelAbstractions.synchronize(CPU())
             @test coefficients == expected

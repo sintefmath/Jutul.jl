@@ -13,13 +13,14 @@ backend, including on the GPU. The host reads scalar counts and stopping flags.
 On the KernelAbstractions CPU backend, the row kernels can use multiple Julia
 threads (start Julia with `--threads=auto`).
 PMIS supports Float32 and Float64 matrices, SPAI0 smoothing, and no aggressive
-levels. SPAI0 computes its diagonal from CSR values on the backend. ILU0 and
+levels. On a nonempty row with zero diagonal, PMIS uses the inverse absolute
+row sum for relaxation so the row can receive a correction. ILU0 and
 DILU setup currently need a host copy of the CSR pattern for scheduling.
 The coarse solver uses LU only when the terminal grid reaches `coarse_size`.
-Larger terminal grids use SPAI0 relaxation, including when coarsening stalls
+Larger terminal grids use one ℓ₁-Jacobi sweep, including when coarsening stalls
 or reaches `max_levels`. On accelerators, dense LU is also capped at 256 rows,
-independently of `coarse_size`. Use `coarse_solver=:spai0` to always use
-kernels for the coarse solve as well.
+independently of `coarse_size`. Use `coarse_solver=:spai0` to request
+`coarse_steps` sweeps of the configured PMIS smoother on every terminal grid.
 
 `galerkin_storage=:map` keeps the list of terms contributing to each coarse
 entry of `P'*A*P`. `:factorized` uses two compact row maps for `B = A*P` and

@@ -70,8 +70,10 @@ function vcycle!(
     level = H.levels[l]
     if l == length(H.levels)
         if isnothing(level.coarse_solver)
+            # BoomerAMG switches an oversized direct coarse solve to one sweep.
+            steps = H.options.coarse_solver == :lu ? 1 : H.options.coarse_steps
             smooth_level!(
-                x, level.A, b, level.smoother, H.options.coarse_steps;
+                x, level.A, b, level.smoother, steps;
                 residual = residual, zero_initial = zero_initial
             )
         else

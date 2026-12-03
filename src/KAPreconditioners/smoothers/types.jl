@@ -143,11 +143,14 @@ struct VendorILU <: AbstractSmoother
     end
 end
 
+@enum JacobiScaling::UInt8 SPAI0Scaling SPAI0WithL1OnZeroDiagonal L1JacobiScaling
+
 mutable struct SPAI0State{D, C} <: AbstractSmootherState
     diagonal::D
     temporary::Any
     residual::Any
     config::C
+    scaling::JacobiScaling
     backend::Any
     block_size::Int
     n::Int

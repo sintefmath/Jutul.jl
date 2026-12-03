@@ -673,11 +673,13 @@ end
 
 function pmis_level(A::StaticSparsityMatrixCSR{Tv, Ti}, P, Pt, G, strong, cf, cmap, options, old, tracker) where {Tv, Ti}
     backend = matrix_backend(A)
+    solver = isnothing(P) ? pmis_coarse_solver(A, options, optional_property(old, :coarse_solver)) : nothing
+    automatic_relaxation = isnothing(P) && isnothing(solver) && options.coarse_solver == :lu
+    scaling = automatic_relaxation ? L1JacobiScaling : SPAI0WithL1OnZeroDiagonal
     smoother = setup_smoother(
-        A, options.smoother; reuse = optional_property(old, :smoother),
+        A, options.smoother; scaling, reuse = optional_property(old, :smoother),
         reallocation_tracker = tracker
     )
-    solver = isnothing(P) ? pmis_coarse_solver(A, options, optional_property(old, :coarse_solver)) : nothing
     n = matrix_nrows(A)
     nc = isnothing(P) ? n : P.ncol
     r = pmis_buffer(optional_property(old, :residual), backend, Tv, n, tracker)
