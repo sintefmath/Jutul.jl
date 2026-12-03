@@ -121,6 +121,9 @@ import Jutul: process_partition
         @test length(partition_hypergraph(G, 2, MetisPartitioner())) == 3
         @test length(partition_hypergraph(G, 2, MetisPartitioner(objective = :vol))) == 3
         @test partition_hypergraph(G, 2, LinearPartitioner()) == [2, 2, 1]
+        # The number of parts is used for partitioners other than Metis
+        N_line = [1 2 3 4 5 6 7 8 9; 2 3 4 5 6 7 8 9 10]
+        @test partition_hypergraph(N_line, 2, LinearPartitioner(), num_nodes = 10) == [1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
 
         if Sys.islinux()
             using KaHyPar
