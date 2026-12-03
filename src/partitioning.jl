@@ -486,7 +486,7 @@ function partition_hypergraph_implementation(hg, n, partitioner::JutulPartitione
     N = hg.neighbors
     num_nodes = size(hg.graph, 1)
     C = sparse(N[1, :], N[2, :], hg.edge_weights, num_nodes, num_nodes)
-    C = C + C' + diagm(hg.node_weights)
+    C = C + C' + spdiagm(0 => hg.node_weights)
     return partition(partitioner, C, n)
 end
 
