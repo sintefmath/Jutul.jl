@@ -299,9 +299,10 @@ function increment_equation_entries!(r, model, values, impact_map, sgn)
 end
 
 function increment_equation_entries!(nz, r, model, cache, impact_map, sgn)
-    _, ne, np = ad_dims(cache)
     entries = cache.entries
     function increment(group)
+        # Read the bounds here so the kernel can infer them from the generic cache type.
+        _, ne, np = ad_dims(cache)
         @inbounds entity = impact_map.entities[group]
         @inbounds start = impact_map.positions[group]
         @inbounds stop = impact_map.positions[group + 1] - 1
@@ -362,9 +363,9 @@ function fill_crossterm_entries!(
         nz, model, cache::GenericAutoDiffCache,
         positions, impact_map, sgn
     )
-    _, ne, np = ad_dims(cache)
     entries = cache.entries
     function fill(group)
+        _, ne, np = ad_dims(cache)
         return @inbounds for impact_position in impact_map.positions[group]:(impact_map.positions[group + 1] - 1)
             ui = impact_map.entries[impact_position]
             for j in vrange(cache, ui)
