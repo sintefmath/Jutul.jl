@@ -144,30 +144,61 @@ maximized and sums and counts are summed. Each of the (submodel, variable)
 `entries` is reduced over the processes where it has statistics, so submodels
 that only exist on some processes (e.g. wells) are included. Entries without
 statistics on any process are `nothing`, as in the report of a single process.
+All entries are reduced together (one sum and one max reduction).
 """
 function reduce_variable_change_reports(reports, entries)
+    ne = length(entries)
+    # Per process: dx sum, x sum, n and 1 if the entry has statistics (summed),
+    # dx max and x max (maximized)
+    local_sums = map(reports) do r
+        v = zeros(4*ne)
+        for (i, (m, k)) in enumerate(entries)
+            s = local_variable_change(r, m, k)
+            if !isnothing(s)
+                v[4i-3:4i] .= (s.dx.sum, s.x.sum, s.n, 1)
+            end
+        end
+        v
+    end
+    local_maxima = map(reports) do r
+        v = zeros(2*ne)
+        for (i, (m, k)) in enumerate(entries)
+            s = local_variable_change(r, m, k)
+            if !isnothing(s)
+                v[2i-1:2i] .= (s.dx.max, s.x.max)
+            end
+        end
+        v
+    end
+    sums = allreduce_vector(+, local_sums)
+    maxima = allreduce_vector(max, local_maxima)
     out = Jutul.JUTUL_OUTPUT_TYPE()
-    for (m, k) in entries
-        stats = map(r -> local_variable_change(r, m, k), reports)
-        stat(f, default) = map(s -> isnothing(s) ? default : f(s), stats)
+    for (i, (m, k)) in enumerate(entries)
         if isnothing(m)
             dest = out
         else
             dest = get!(Jutul.JUTUL_OUTPUT_TYPE, out, m)
         end
-        num_processes = reduce(+, stat(s -> 1, 0), init = 0)
-        if num_processes == 0
+        if sums[4i] == 0
             dest[k] = nothing
-            continue
+        else
+            dest[k] = (
+                dx = (sum = sums[4i-3], max = maxima[2i-1]),
+                x = (sum = sums[4i-2], max = maxima[2i]),
+                n = Int(sums[4i-1])
+            )
         end
-        dx_sum = reduce(+, stat(s -> Float64(s.dx.sum), 0.0), init = 0.0)
-        dx_max = reduce(max, stat(s -> Float64(s.dx.max), 0.0), init = 0.0)
-        x_sum = reduce(+, stat(s -> Float64(s.x.sum), 0.0), init = 0.0)
-        x_max = reduce(max, stat(s -> Float64(s.x.max), 0.0), init = 0.0)
-        n = reduce(+, stat(s -> s.n, 0), init = 0)
-        dest[k] = (dx = (sum = dx_sum, max = dx_max), x = (sum = x_sum, max = x_max), n = n)
     end
     return out
+end
+
+# Element-wise reduction of a vector on each process, result on all processes
+function allreduce_vector(op, v::PartitionedArrays.MPIArray)
+    return MPI.Allreduce(v.item, op, v.comm)
+end
+
+function allreduce_vector(op, v)
+    return reduce((a, b) -> op.(a, b), v)
 end
 
 # Statistics of variable k (of submodel m) on this process, or nothing
