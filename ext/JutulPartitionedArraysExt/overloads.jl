@@ -151,21 +151,21 @@ function reduce_variable_change_reports(reports, entries)
     # Per process: dx sum, x sum, n and 1 if the entry has statistics (summed),
     # dx max and x max (maximized)
     local_sums = map(reports) do r
-        v = zeros(4*ne)
+        v = zeros(4 * ne)
         for (i, (m, k)) in enumerate(entries)
             s = local_variable_change(r, m, k)
             if !isnothing(s)
-                v[4i-3:4i] .= (s.dx.sum, s.x.sum, s.n, 1)
+                v[(4i - 3):4i] .= (s.dx.sum, s.x.sum, s.n, 1)
             end
         end
         v
     end
     local_maxima = map(reports) do r
-        v = zeros(2*ne)
+        v = zeros(2 * ne)
         for (i, (m, k)) in enumerate(entries)
             s = local_variable_change(r, m, k)
             if !isnothing(s)
-                v[2i-1:2i] .= (s.dx.max, s.x.max)
+                v[(2i - 1):2i] .= (s.dx.max, s.x.max)
             end
         end
         v
@@ -183,9 +183,9 @@ function reduce_variable_change_reports(reports, entries)
             dest[k] = nothing
         else
             dest[k] = (
-                dx = (sum = sums[4i-3], max = maxima[2i-1]),
-                x = (sum = sums[4i-2], max = maxima[2i]),
-                n = Int(sums[4i-1])
+                dx = (sum = sums[4i - 3], max = maxima[2i - 1]),
+                x = (sum = sums[4i - 2], max = maxima[2i]),
+                n = Int(sums[4i - 1]),
             )
         end
     end
