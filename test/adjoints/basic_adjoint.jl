@@ -259,14 +259,17 @@ function test_for_timesteps(timesteps; atol = 5.0e-3, fmt = :case, global_object
         G = G_local
     end
     dGdx_num = num_grad_generic(F_num, G, x)
-    dGdx_adj = solve_adjoint_generic(
+    dGdx_adj, storage = solve_adjoint_generic(
         x, F, states, reports, G;
         state0 = case.state0,
         forces = case.forces,
         deps_ad = deps_ad,
         deps = deps,
+        extra_output = true,
         kwarg...
     )
+    prepares_di = get(kwarg, :do_prep, true) && (deps == :case || deps_ad == :di)
+    @test !isnothing(storage[:prep_di]) == prepares_di
 
     if fmt == :model_and_prm || fmt == :model
         dGdx_adj = dGdx_adj[1:4]

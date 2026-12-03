@@ -21,6 +21,12 @@ or reaches `max_levels`. On accelerators, dense LU is also capped at 256 rows,
 independently of `coarse_size`. Use `coarse_solver=:spai0` to always use
 kernels for the coarse solve as well.
 
+`galerkin_storage=:map` keeps the list of terms contributing to each coarse
+entry of `P'*A*P`. `:factorized` uses two compact row maps for `B = A*P` and
+`P'*B`, and reuses a workspace for the intermediate values across levels.
+`:none` evaluates each coarse row directly from the CSR arrays. With `:none`,
+set `reuse` and any active `reuse_partial` to `:memory` or `:sparsity`.
+
 The other options of the AMG preconditioner correspond to the fields of
 `AMGOptions` and control various aspects of the multigrid hierarchy, such as the
 coarsening strategy, interpolation method, smoother configuration, and cycle

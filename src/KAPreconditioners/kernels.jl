@@ -149,12 +149,22 @@ end
     )
     k = @index(Global)
     if k <= n
-        s = zero(eltype(ac))
-        @inbounds for t in offsets[k]:(offsets[k + 1] - 1)
-            s += conj(p[pl[t]]) * a[ai[t]] * p[pr[t]]
-        end
-        @inbounds ac[k] = s
+        @inbounds ac[k] = galerkin_map_value(a, p, offsets, pl, ai, pr, k, zero(eltype(ac)))
     end
+end
+
+@inline function galerkin_map_value(a, p, offsets, pl, ai, pr, k, s)
+    @inbounds @simd for t in offsets[k]:(offsets[k + 1] - 1)
+        s += conj(p[pl[t]]) * a[ai[t]] * p[pr[t]]
+    end
+    return s
+end
+
+@inline function galerkin_map_value(a, p, offsets, ::Nothing, ai, ::Nothing, k, s)
+    @inbounds @simd for t in offsets[k]:(offsets[k + 1] - 1)
+        s += a[ai[t]]
+    end
+    return s
 end
 
 # Membership in the complete, untruncated coarse stencil. Numeric updates

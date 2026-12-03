@@ -312,7 +312,7 @@ function setup_adjoint_storage_generic(
     storage[:dynamic_buffer_state0] = view(dG_dyn, (N_prm + 1):(N_prm + N_state0))
     H = AdjointObjectiveHelper(F_dynamic, G, packed_steps)
     storage[:adjoint_objective_helper] = H
-    if do_prep
+    if do_prep && deps_ad == :di
         if single_step_sparsity == true
             step_index = :firstlast
         else

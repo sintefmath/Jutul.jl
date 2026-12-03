@@ -105,6 +105,126 @@ function check_pmis_rerank(backend)
     return check_pmis_galerkin(H)
 end
 
+function check_galerkin_storage(backend, coarsening)
+    n = 12
+    shift = spdiagm(-1 => fill(-0.8, n - 1), 1 => fill(-1.0, n - 1))
+    id = sparse(I, n, n)
+    Ax, Ay = kron(id, shift), kron(shift, id)
+    D = 4 * sparse(I, n^2, n^2)
+    A = csr_matrix(Ax + 0.25Ay + D; backend, use_vendor_linalg = false)
+    B = csr_matrix(0.25Ax + Ay + D; backend, use_vendor_linalg = false)
+    for storage in (:map, :factorized, :none)
+        @testset "$storage" begin
+            options = AMGOptions(; coarsening, galerkin_storage = storage, coarse_solver = :spai0, coarse_size = 8)
+            H = setup_amg(A, options)
+            @test length(H.levels) > 1
+            G = H.levels[1].galerkin
+            if storage == :none
+                @test all(level -> isnothing(level.galerkin), H.levels)
+                for reuse in (:operators, :partial_operators, :partial_sparsity, :none)
+                    @test_throws ArgumentError resetup_amg!(H, B, reuse)
+                end
+                @test Array(H.levels[1].A.nzval) == Array(A.nzval)
+            elseif storage == :factorized
+                @test G isa KAPreconditioners.FactorizedGalerkin
+            elseif storage == :map && coarsening isa Aggregation
+                @test G.p_left === G.p_right === nothing
+            end
+            if storage == :factorized && coarsening isa PMIS
+                buffers = H.workspace.pmis_buffers
+                key = if backend isa KAPreconditioners.KernelAbstractions.CPU
+                    :galerkin_host_values
+                else
+                    :galerkin_device_values
+                end
+                required = maximum(level -> level.galerkin.intermediate_nnz, H.levels[1:(end - 1)])
+                @test length(buffers[key]) >= required
+                values = buffers[key]
+                resetup_amg!(H, A, :operators)
+                @test buffers[key] === values
+            end
+            check_pmis_galerkin(H)
+            modes = if storage == :none
+                (:sparsity, :memory)
+            else
+                (:operators, :sparsity, :memory, :partial_operators, :partial_sparsity)
+            end
+            for (i, reuse) in enumerate(modes)
+                update = if isodd(i)
+                    B
+                else
+                    A
+                end
+                @test resetup_amg!(H, update, reuse; n_levels_partial_keep = 1) === H
+                check_pmis_galerkin(H)
+            end
+            if storage != :map && coarsening isa PMIS
+                @test !haskey(H.workspace.pmis_buffers, :galerkin_entries)
+            end
+            if storage == :none
+                @test_throws ArgumentError resetup_amg!(H, Ax + Ay + D)
+                @test all(level -> isnothing(level.galerkin), H.levels)
+            end
+        end
+    end
+    return nothing
+end
+
+function check_galerkin_gather(backend)
+    KA = KAPreconditioners
+    for (ncol, index_type) in ((16, UInt8), (128, UInt16))
+        nrow = 32_768 ÷ ncol
+        A = spdiagm(0 => fill(2.0, nrow), 1 => fill(-0.5, nrow - 1))
+        B = sparse([1.0 + (i + j) % 23 for i in 1:nrow, j in 1:ncol])
+        a, b = map(M -> csr_matrix(M; backend), (A, B))
+        left, right = KA.galerkin_graph(a), KA.galerkin_graph(b)
+        workspace = KA.SetupWorkspace(Float64, eltype(a.colval))
+        block = 128
+        rp, cv, slots, terms = KA.galerkin_pair_pattern(backend, block, left, right, ncol, workspace)
+        C = KA.galerkin_pair_matrix(a, rp, cv, ncol, nothing, nothing)
+        graph = KA.galerkin_graph(C)
+        M = KA.galerkin_product_map(backend, block, graph, ncol, left, right, slots, terms, nothing, workspace, nothing)
+        expected = A * B
+        if backend isa KA.KernelAbstractions.CPU
+            # Exercise the workgroup kernels through KA on a non-CUDA backend.
+            KA.galerkin_shared!(backend, block)(
+                C.nzval, C.rowptr, left..., b.rowptr, a.nzval, b.nzval, nothing, Val(false),
+                M.offsets, M.destinations, Val(block), Val(16); ndrange = nrow
+            )
+            @test KA.sparse_matrix(C) ≈ expected
+            starts = similar(C.colval, index_type, nnz(C))
+            sources = similar(C.colval, index_type, terms)
+            KA.galerkin_pack_gather!(backend, block)(
+                starts, sources, C.rowptr, left..., b.rowptr, M.offsets, M.destinations; ndrange = nrow
+            )
+            M = KA.GalerkinGatherMap(M.offsets, starts, sources)
+        end
+        @test eltype(M.sources) === index_type
+        @test eltype(M.starts) === index_type
+        KA.galerkin_product!(
+            backend, block, C.nzval, C.rowptr, nnz(C), left, b.rowptr,
+            a.nzval, b.nzval, nothing, Val(false), M
+        )
+        @test KA.sparse_matrix(C) ≈ expected
+    end
+    return nothing
+end
+
+@testset "Galerkin storage on KA CPU" begin
+    @test_throws ArgumentError AMGOptions(galerkin_storage = :invalid)
+    @test_throws ArgumentError AMGOptions(galerkin_storage = :sparsity)
+    @test_throws ArgumentError AMGOptions(galerkin_storage = :auto)
+    @test KAPreconditioners.galerkin_destination_type(Int32[1, 257]) == UInt8
+    @test KAPreconditioners.galerkin_destination_type(Int32[1, 258]) == UInt16
+    @test KAPreconditioners.galerkin_destination_type(Int32[1, 65_538]) == Int32
+    @test KAPreconditioners.galerkin_offset_type(Int32, typemax(Int32)) == Int
+    backend = KAPreconditioners.KernelAbstractions.CPU()
+    check_galerkin_gather(backend)
+    check_galerkin_storage(backend, HMIS())
+    check_galerkin_storage(backend, PMIS())
+    check_galerkin_storage(backend, Aggregation())
+end
+
 @testset "PMIS symbolic AMG setup on KA CPU" begin
     backend = KAPreconditioners.KernelAbstractions.CPU()
     check_pmis_memory(backend, Float64, ExtendedIInterpolation(0.1, 2, 2), :lu)
@@ -130,6 +250,13 @@ if Base.find_package("CUDA") !== nothing
             check_pmis_memory(backend, Float32, ExtendedIInterpolation(0.1, 2, 2), :spai0)
             check_pmis_memory(backend, Float64, ExtendedIInterpolation(), :lu)
             check_pmis_rerank(backend)
+        end
+        @testset "Galerkin storage on CUDA" begin
+            backend = CUDA.CUDABackend()
+            check_galerkin_gather(backend)
+            check_galerkin_storage(backend, PMIS())
+            check_galerkin_storage(backend, HMIS())
+            check_galerkin_storage(backend, Aggregation())
         end
     end
 end

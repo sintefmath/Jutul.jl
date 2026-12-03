@@ -36,12 +36,9 @@ function galerkin!(
         P::Prolongation, G::GalerkinMap
     ) where {Tv, Ti}
     foreach_cpu_row(matrix_nonzeros(coarse), matrix_batch_size(coarse)) do k
-        value = zero(Tv)
-        @inbounds @simd for t in G.offsets[k]:(G.offsets[k + 1] - 1)
-            value += conj(P.nzval[G.p_left[t]]) * fine.nzval[G.a_index[t]] *
-                P.nzval[G.p_right[t]]
-        end
-        @inbounds coarse.nzval[k] = value
+        @inbounds coarse.nzval[k] = galerkin_map_value(
+            fine.nzval, P.nzval, G.offsets, G.p_left, G.a_index, G.p_right, k, zero(Tv)
+        )
     end
     return coarse
 end
@@ -156,7 +153,7 @@ function numeric_reset!(
             )
         end
         next = H.levels[l + 1]
-        galerkin!(next.A, level.A, level.P, level.galerkin)
+        galerkin!(next.A, level.A, level.P, level.Pt, level.galerkin, H.workspace)
         update_level_smoother!(next.smoother, next.A, H.options)
     end
     coarse = H.levels[end]
@@ -252,7 +249,7 @@ function partial_reset!(
         mode == :sparsity && update_prolongation!(
             level, interpolation_for_level(H.options, l), H.workspace
         )
-        galerkin!(H.levels[l + 1].A, level.A, level.P, level.galerkin)
+        galerkin!(H.levels[l + 1].A, level.A, level.P, level.Pt, level.galerkin, H.workspace)
     end
     old_levels = H.levels
     cutoff_matrix = old_levels[cutoff].A
@@ -286,12 +283,15 @@ const AMG_REUSE_MODES = (
     :operators, :sparsity, :partial_operators, :partial_sparsity, :memory, :none,
 )
 
-function validate_amg_reuse_mode(reuse::Symbol)
+function validate_amg_reuse_mode(reuse::Symbol, galerkin_storage::Symbol)
     reuse in AMG_REUSE_MODES || throw(
         ArgumentError(
             "reuse must be :operators, :sparsity, :partial_operators, :partial_sparsity, :memory, or :none"
         )
     )
+    if galerkin_storage == :none && !(reuse in (:memory, :sparsity))
+        throw(ArgumentError("galerkin_storage=:none only supports reuse=:memory or :sparsity, got reuse=$reuse"))
+    end
     return reuse
 end
 
@@ -360,7 +360,7 @@ Refresh a hierarchy for new coefficients.
 * `:sparsity` additionally recomputes the retained interpolation weights in
   place using the configured interpolation method.
 * `:memory` refreshes symbolic data while recycling compatible hierarchy buffers.
-  PMIS reuses the split and Galerkin maps where their inputs are unchanged.
+  PMIS reuses the split and Galerkin storage where their inputs are unchanged.
   The finest sparsity pattern must be unchanged. Coefficients may alter
   strength, splitting, interpolation, and every coarse pattern.
 * `:partial_operators` and `:partial_sparsity` retain the first
@@ -370,14 +370,15 @@ Refresh a hierarchy for new coefficients.
   that value is rebuilt. Remaining levels are rebuilt as in `:memory`.
 * `:none` is a completely fresh setup and is useful as a reference baseline.
 
-The first two modes perform no hierarchy-array allocation.
+The first two modes retain the hierarchy arrays. With `galerkin_storage=:none`,
+only `:memory` and `:sparsity` are supported.
 """
 function resetup_amg!(
         H::AMGHierarchy, A::StaticSparsityMatrixCSR, reuse::Symbol = :operators;
         n_levels_partial_keep::Integer = 3,
         n_partial_keep::Integer = -1
     )
-    validate_amg_reuse_mode(reuse)
+    validate_amg_reuse_mode(reuse, H.options.galerkin_storage)
     if reuse == :operators || reuse == :sparsity
         same_pattern(H, A) || throw(ArgumentError("reuse=$reuse requires an unchanged CSR pattern"))
         same_backend(matrix_backend(A), H.backend) ||
@@ -403,7 +404,7 @@ function resetup_amg!(
         n_levels_partial_keep::Integer = 3,
         n_partial_keep::Integer = -1
     ) where {Tv, Ti}
-    validate_amg_reuse_mode(reuse)
+    validate_amg_reuse_mode(reuse, H.options.galerkin_storage)
     eltype(A) === Tv || throw(ArgumentError("matrix value type must match the hierarchy"))
     if reuse == :memory && !(H.options.coarsening isa PMIS)
         validate_memory_reuse(H, size(A), nnz(A))
