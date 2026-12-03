@@ -1041,7 +1041,7 @@ parallel_setup_rows(n) = Threads.nthreads() > 1 && n >= 4_096
 
 function with_setup_rows(f, n::Int)
     if parallel_setup_rows(n)
-        @batch for i in 1:n
+        batch_for(1:n) do i
             f(i, Threads.threadid())
         end
     else

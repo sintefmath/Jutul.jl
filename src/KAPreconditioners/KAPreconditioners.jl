@@ -4,13 +4,12 @@ const JULIA_VER_CAN_SHRINK = VERSION >= v"1.11"
 
 using KernelAbstractions
 using LinearAlgebra
-using Polyester: @batch
 using SparseArrays
 using StaticArrays: StaticMatrix, SVector
 import Adapt
 import ..Jutul
 
-using ..Jutul: StaticSparsityMatrixCSR, colvals, minbatch, @tic
+using ..Jutul: StaticSparsityMatrixCSR, colvals, minbatch, batch_for, @tic
 import ..Jutul: apply_ka_amg!, apply_ka_smoother!, setup_ka_amg,
     setup_ka_smoother, update_ka_amg!, update_ka_smoother!
 

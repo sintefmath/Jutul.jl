@@ -132,7 +132,7 @@ function ilu_gather!(
         destination::Vector, source::AbstractVector, positions::Vector,
         ::KernelAbstractions.CPU, block_size
     )
-    @batch for i in eachindex(destination)
+    batch_for(eachindex(destination)) do i
         @inbounds destination[i] = source[positions[i]]
     end
     return destination
@@ -142,7 +142,7 @@ function ilu_scatter!(
         destination::AbstractVector, source::Vector, positions::Vector,
         ::KernelAbstractions.CPU, block_size
     )
-    @batch for i in eachindex(source)
+    batch_for(eachindex(source)) do i
         @inbounds destination[positions[i]] = source[i]
     end
     return destination

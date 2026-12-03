@@ -17,10 +17,9 @@ do_schur(sys) = sys.reduction == :schur_apply
 function prepare_linear_solve!(sys::MultiLinearizedSystem)
     return if do_schur(sys)
         _, C, _, E, a, b = get_schur_blocks!(sys, true, update = true)
-        b_buf, = sys.schur_buffer[2]
         # The following is the in-place version of a -= C*(E\b)
         n = length(E)
-        @batch for i in 1:n
+        batch_for(1:n) do i
             b_buf, = sys.schur_buffer[i + 1]
             ldiv!(b_buf, E[i], b[i])
         end
@@ -140,13 +139,17 @@ end
     @tic "spmv (schur)" begin
         n = length(D)
         if host_execution
-            @batch for i in 1:n
+            batch_for(1:n) do i
                 @inbounds b_buf_1, b_buf_2 = schur_buffers[i + 1]
                 @inbounds D_i = D[i]
                 @inbounds E_i = E[i]
-                @inbounds C_i = C[i]
                 mul!(b_buf_2, D_i, x)
                 ldiv!(b_buf_1, E_i, b_buf_2)
+            end
+            # Distinct eliminated blocks can contribute to the same residual row.
+            @inbounds for i in 1:n
+                b_buf_1, _ = schur_buffers[i + 1]
+                C_i = C[i]
                 mul!(res, C_i, b_buf_1, -α, true)
             end
         else

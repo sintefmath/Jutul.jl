@@ -201,8 +201,7 @@ function update_smoother!(
                 end
             end
             # Baker et al., scaled ℓ₁ GS (Remark 6.1, LLNL-TR-489114).
-            # Retain the sign for consistently negative matrix rows. Defer
-            # errors until after the batch so no worker throws inside @batch.
+            # Retain the sign for consistently negative matrix rows.
             scale = copysign(abs(diagonal) + remote / 2, diagonal)
             state.inverse_diagonal[i] = if isfinite(scale) && !iszero(diagonal)
                 inv(scale)
@@ -220,16 +219,7 @@ end
 
 @inline function foreach_hybrid_partition(f, schedule)
     np = length(schedule.offsets) - 1
-    if np > 1 && Threads.nthreads() > 1
-        @batch minbatch = 1 for p in 1:np
-            f(p)
-        end
-    else
-        for p in 1:np
-            f(p)
-        end
-    end
-    return nothing
+    return batch_for(f, 1:np)
 end
 
 # Direction and correction mode are compile-time flags. The correction path reads
