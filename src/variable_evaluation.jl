@@ -7,16 +7,16 @@ export secondary_scheme
     secondary_scheme(context::JutulContext)
 
 Select how secondary variables are evaluated. The model method defaults to its
-context and can be specialized for application models. CPU contexts accept the
+context and can be specialized for application models. Contexts accept the
 `secondary_scheme` keyword with these values:
 
-- `:flat` (default): one contiguous batch per worker.
-- `:fused`: evaluate all variables of each entity on cache-sized tiles, using
-  `minbatch(context)` entities per tile. Dependencies must be entity-local.
+- `:flat` (default): one contiguous batch per CPU worker or one kernel per variable.
+- `:fused`: evaluate variables together on each entity using CPU tiles of
+  `minbatch(context)` entities or one kernel per entity type. Dependencies must
+  be entity-local.
 - `:strided`: spread up to four batches per worker across the entities to
-  balance spatially uneven property costs.
+  balance spatially uneven property costs on the CPU.
 
-The non-default schemes use host evaluation; device kernels retain `:flat`.
 The context's choice is obtained through [`context_secondary_scheme`](@ref).
 """
 secondary_scheme(model) = context_secondary_scheme(model.context)
@@ -140,15 +140,23 @@ function update_secondary_variables_state!(state, model, vars = model.secondary_
     ctx = model.context
     scheme = check_secondary_scheme(secondary_scheme(model))
     var_pairs = pairs(vars)
-    if ctx isa KernelAbstractionsContext && ctx.use_kernels_for_secondary
+    if scheme == :fused
+        update_secondary_variable_tiles!(state, model, NamedTuple(var_pairs))
+    elseif ctx isa KernelAbstractionsContext && ctx.use_kernels_for_secondary
         scheme == :flat || throw(ArgumentError("secondary_scheme=$scheme requires host evaluation on a CPU backend"))
-        for (symbol, var) in var_pairs
+        wait_each = timeit_debug_enabled()
+        # Kernels launched by this task are ordered. Keep individual waits for
+        # detailed timings, which need to measure execution as well as launch.
+        for (symbol, _) in var_pairs
             @tic "$symbol" begin
-                KernelExecution.secondary_variable_loop!(state, model, symbol, ctx)
+                KernelExecution.secondary_variable_loop!(
+                    state, model, symbol, ctx; do_wait = wait_each
+                )
             end
         end
-    elseif scheme == :fused
-        update_secondary_variable_tiles!(state, model, NamedTuple(var_pairs))
+        if !wait_each && !isempty(var_pairs)
+            synchronize(ctx)
+        end
     elseif length(var_pairs) > 0
         # Determine batch size from the first variable only
         _, first_var = first(var_pairs)
@@ -209,9 +217,12 @@ end
 function update_secondary_variable_tiles!(state, model, vars::NamedTuple{names}, count) where {names}
     count == 0 && return nothing
     ctx = model.context
+    variable_names = map(Val, names)
+    if ctx isa KernelAbstractionsContext && ctx.use_kernels_for_secondary
+        return KernelExecution.fused_secondary_variable_loop!(state, model, vars, variable_names, count, ctx)
+    end
     tiles = cld(count, minbatch(ctx))
     workers = min(tiles, nthreads(ctx), max(1, count ÷ minbatch(ctx)))
-    variable_names = map(Val, names)
     function update_worker(worker)
         for tile in load_balanced_interval(worker, tiles, workers)
             indices = load_balanced_interval(tile, count, tiles)

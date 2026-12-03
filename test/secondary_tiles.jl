@@ -143,14 +143,13 @@ struct TileTestContext <: Jutul.JutulContext end
     @test_throws ArgumentError DefaultContext(; secondary_scheme = :unknown)
     @test_throws ArgumentError ParallelCSRContext(; secondary_scheme = :unknown)
     @test_throws ArgumentError KernelAbstractionsContext(CPU(); secondary_scheme = :unknown)
-    for scheme in (:fused, :strided)
-        @test_throws ArgumentError KernelAbstractionsContext(CPU(); secondary_scheme = scheme, use_kernels_for_secondary = true)
-        @test_throws ArgumentError KernelAbstractionsContext(TileTestBackend(); secondary_scheme = scheme)
-        # A model override cannot enable host evaluation of device arrays.
-        ctx = KernelAbstractionsContext(TileTestBackend())
-        model = TileModel(ctx, NamedTuple(), TileDomain(0, 0), scheme)
-        @test_throws ArgumentError Jutul.update_secondary_variables_state!(NamedTuple(), model)
-    end
+    @test_throws ArgumentError KernelAbstractionsContext(CPU(); secondary_scheme = :strided, use_kernels_for_secondary = true)
+    @test_throws ArgumentError KernelAbstractionsContext(TileTestBackend(); secondary_scheme = :strided)
+    @test secondary_scheme(KernelAbstractionsContext(TileTestBackend(); secondary_scheme = :fused)) == :fused
+    # A model override cannot enable host evaluation of device arrays.
+    ctx = KernelAbstractionsContext(TileTestBackend())
+    model = TileModel(ctx, NamedTuple(), TileDomain(0, 0), :strided)
+    @test_throws ArgumentError Jutul.update_secondary_variables_state!(NamedTuple(), model)
     model = TileModel(DefaultContext(), NamedTuple(), TileDomain(0, 0), :unknown)
     @test_throws ArgumentError Jutul.update_secondary_variables_state!(NamedTuple(), model)
     # Serial thread_type retains a single update even with strided scheduling.
