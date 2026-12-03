@@ -111,12 +111,105 @@ function Jutul.update_before_step!(psim::PArraySimulator, dt, forces; kwarg...)
 end
 
 function Jutul.update_after_step!(psim::PArraySimulator, dt, forces; kwarg...)
-    map(psim.storage[:simulators], forces) do sim, f
+    reports = map(psim.storage[:simulators], forces) do sim, f
         Jutul.update_after_step!(sim, dt, f; kwarg...)
-        nothing
     end
-    # TODO: Fix output for this function.
-    return missing
+    return reduce_variable_change_reports(reports, psim.storage[:variable_change_entries])
+end
+
+"""
+    variable_change_entries(model)
+
+The (submodel, variable) pairs of the full (not partitioned) `model` whose
+variable changes are reported by `update_after_step!`. The submodel is
+`nothing` if `model` is not a `MultiModel`. Used to reduce the reports in the
+same order on all processes.
+"""
+function variable_change_entries(model::Jutul.MultiModel)
+    return [(m, k) for m in Jutul.submodels_symbols(model) for (_, k) in variable_change_entries(model[m])]
+end
+
+function variable_change_entries(model)
+    vars = vcat(collect(keys(Jutul.get_primary_variables(model))), collect(keys(Jutul.get_secondary_variables(model))))
+    return [(nothing, k) for k in vars]
+end
+
+"""
+    reduce_variable_change_reports(reports, entries)
+
+Variable change statistics (see `Jutul.variable_change_report`) from
+`update_after_step!` reduced over all processes, so that
+`VariableChangeTimestepSelector` can be used with `PArraySimulator`. Maxima are
+maximized and sums and counts are summed. Each of the (submodel, variable)
+`entries` is reduced over the processes where it has statistics, so submodels
+that only exist on some processes (e.g. wells) are included. Entries without
+statistics on any process are `nothing`, as in the report of a single process.
+All entries are reduced together (one sum and one max reduction).
+"""
+function reduce_variable_change_reports(reports, entries)
+    ne = length(entries)
+    # Per process: dx sum, x sum, n and 1 if the entry has statistics (summed),
+    # dx max and x max (maximized)
+    local_sums = map(reports) do r
+        v = zeros(4 * ne)
+        for (i, (m, k)) in enumerate(entries)
+            s = local_variable_change(r, m, k)
+            if !isnothing(s)
+                v[(4i - 3):4i] .= (s.dx.sum, s.x.sum, s.n, 1)
+            end
+        end
+        v
+    end
+    local_maxima = map(reports) do r
+        v = zeros(2 * ne)
+        for (i, (m, k)) in enumerate(entries)
+            s = local_variable_change(r, m, k)
+            if !isnothing(s)
+                v[(2i - 1):2i] .= (s.dx.max, s.x.max)
+            end
+        end
+        v
+    end
+    sums = allreduce_vector(+, local_sums)
+    maxima = allreduce_vector(max, local_maxima)
+    out = Jutul.JUTUL_OUTPUT_TYPE()
+    for (i, (m, k)) in enumerate(entries)
+        if isnothing(m)
+            dest = out
+        else
+            dest = get!(Jutul.JUTUL_OUTPUT_TYPE, out, m)
+        end
+        if sums[4i] == 0
+            dest[k] = nothing
+        else
+            dest[k] = (
+                dx = (sum = sums[4i - 3], max = maxima[2i - 1]),
+                x = (sum = sums[4i - 2], max = maxima[2i]),
+                n = Int(sums[4i - 1]),
+            )
+        end
+    end
+    return out
+end
+
+# Element-wise reduction of a vector on each process, result on all processes
+function allreduce_vector(op, v::PartitionedArrays.MPIArray)
+    return MPI.Allreduce(v.item, op, v.comm)
+end
+
+function allreduce_vector(op, v)
+    return reduce((a, b) -> op.(a, b), v)
+end
+
+# Statistics of variable k (of submodel m) on this process, or nothing
+function local_variable_change(r, m, k)
+    if !isnothing(m)
+        if !haskey(r, m)
+            return nothing
+        end
+        r = r[m]
+    end
+    return get(r, k, nothing)
 end
 
 function Jutul.get_output_state(psim::PArraySimulator)
