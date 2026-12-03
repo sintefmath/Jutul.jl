@@ -10,7 +10,7 @@ Call `f(first, last)` on contiguous, inclusive parts of `1:n` and wait for
 completion. Use at most `max_workers` and keep at least `minbatch` indices
 per worker. A nonempty serial batch runs on the calling task.
 """
-@inline function batch_ranges(f::F, n; minbatch = 1, max_workers = Threads.nthreads()) where F
+@inline function batch_ranges(f::F, n; minbatch = 1, max_workers = Threads.nthreads()) where {F}
     n <= 0 && return nothing
     workers = min(max_workers, n ÷ minbatch)
     if workers <= 1 || SERIAL_BATCHES[]
@@ -22,7 +22,7 @@ per worker. A nonempty serial batch runs on the calling task.
 end
 
 """Apply `f(i)` to each index in `indices`, with the worker limits of [`batch_ranges`](@ref)."""
-@inline function batch_for(f::F, indices; kwarg...) where F
+@inline function batch_for(f::F, indices; kwarg...) where {F}
     offset = firstindex(indices) - 1
     batch_ranges(length(indices); kwarg...) do lo, hi
         @inbounds for pos in lo:hi

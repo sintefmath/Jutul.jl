@@ -117,13 +117,15 @@ end
     @test values == [0, 0, 1, 1, 1, 1, 1, 0, 0]
     Jutul.with_serial_batches() do
         # Outer task schedulers (e.g. NLDD) can suppress nested parallelism.
-        blocks = fetch(Threads.@spawn begin
-            starts = zeros(Int, 100)
-            Jutul.batch_ranges(100) do lo, hi
-                starts[lo:hi] .= lo
+        blocks = fetch(
+            Threads.@spawn begin
+                starts = zeros(Int, 100)
+                Jutul.batch_ranges(100) do lo, hi
+                    starts[lo:hi] .= lo
+                end
+                starts
             end
-            starts
-        end)
+        )
         @test all(==(1), blocks)
     end
 end
