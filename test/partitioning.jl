@@ -140,7 +140,7 @@ import Jutul: process_partition
         A, n = INSPECTED_GRAPH[]
         @test issparse(A)
         @test n == 3
-        @test nnz(A) == 10 + 2*9
+        @test nnz(A) == 10 + 2 * 9
         @test [A[i, i] for i in 1:10] == w_n
         @test all(f -> A[f, f + 1] == A[f + 1, f] == w_e[f], 1:9)
 
