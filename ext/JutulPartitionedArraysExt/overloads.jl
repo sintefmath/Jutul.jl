@@ -199,9 +199,12 @@ function Jutul.perform_step!(
         else
             error_sum = 0.0
         end
-        return (e, Int(conv), error_sum)
+        return (e, Int(conv), error_sum, Int(haskey(rep, :failure_exception)))
     end
-    errors, converged, error_sums = tuple_of_arrays(out)
+    errors, converged, error_sums, failures = tuple_of_arrays(out)
+    # A failed step on any process (e.g. failed local solves in NLDD with
+    # subdomain_failure_cuts) fails the step on all processes.
+    any_failure = reduce(+, failures, init = 0) > 0
 
     nconverged = sum(converged)
     all_processes_converged = nconverged == np
@@ -209,8 +212,12 @@ function Jutul.perform_step!(
     total_error_sum = reduce(+, error_sums, init = 0.0)
 
     parray_print_convergence_status(simulator, config, reports, converged, iteration, config[:max_nonlinear_iterations], nconverged, np)
-    should_solve = solve && !all_processes_converged
+    all_processes_converged = all_processes_converged && !any_failure
+    should_solve = solve && !all_processes_converged && !any_failure
     report = Jutul.setup_ministep_report(converged = all_processes_converged, solved = should_solve)
+    if any_failure
+        report[:failure_exception] = "Step failed on at least one process"
+    end
     report[:error_sum_scaled] = total_error_sum
     map(reports) do subrep
         for k in [:secondary_time, :equations_time, :linear_system_time, :convergence_time]
