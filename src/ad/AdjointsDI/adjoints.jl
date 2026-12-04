@@ -165,6 +165,7 @@ function setup_adjoint_storage_generic(
         di_sparse = true,
         deps = :case,
         deps_ad = :jutul,
+        n_objective = missing,
         deps_targets = nothing,
         backend = Jutul.default_di_backend(sparse = di_sparse),
         info_level = 0,
@@ -177,6 +178,14 @@ function setup_adjoint_storage_generic(
     )
     case = setup_case(X, F, packed_steps, state0, :all)
     G = Jutul.adjoint_wrap_objective(G, case.model)
+    if ismissing(n_objective)
+        obj = Jutul.evaluate_objective(G, case.model, packed_steps)
+        if obj isa AbstractVector
+            n_objective = length(obj)
+        else
+            n_objective = nothing
+        end
+    end
     packed_steps = set_packed_result_dynamic_values!(packed_steps, case; packed_forces)
     if ismissing(backend)
         backend = Jutul.default_di_backend(sparse = di_sparse)
@@ -213,7 +222,7 @@ function setup_adjoint_storage_generic(
                 execution_model, mode = :adjoint, rtol = 1.0e-6
             )
         ),
-        n_objective = nothing,
+        n_objective = n_objective,
         info_level = info_level,
         execution_model = execution_model,
         mixed_cross_terms_on_host = mixed_cross_terms_on_host,
