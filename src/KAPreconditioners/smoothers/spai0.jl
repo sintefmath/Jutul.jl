@@ -32,17 +32,51 @@ end
 @inline spai0_row_inverse(diagonal, scale, damping, rp, values, row) =
     spai0_inverse(diagonal, scale, damping)
 
-@kernel function spai0_setup_kernel!(d, @Const(rp), @Const(cv), @Const(av), damping, n)
+@inline function l1_jacobi_inverse(diagonal, row_norm, damping, rp, values, row)
+    iszero(row_norm) && return zero(diagonal)
+    weight = diagonal < 0 ? -damping : damping
+    isfinite(row_norm) && return weight / row_norm
+    # The inverse row norm can be representable even if the norm overflowed.
+    largest = zero(damping)
+    @inbounds for k in rp[row]:(rp[row + 1] - 1)
+        largest = max(largest, abs(values[k]))
+    end
+    scaled_norm = zero(damping)
+    @inbounds for k in rp[row]:(rp[row + 1] - 1)
+        scaled_norm += abs(values[k]) / largest
+    end
+    return (weight / scaled_norm) / largest
+end
+
+@inline function jacobi_row_inverse(rp, cv, values, row, damping, scaling)
+    diagonal = zero(eltype(values))
+    scale = zero(damping)
+    use_l1 = eltype(values) <: AbstractFloat && scaling == L1JacobiScaling
+    @inbounds for k in rp[row]:(rp[row + 1] - 1)
+        value = values[k]
+        cv[k] == row && (diagonal += value)
+        scale += use_l1 ? abs(value) : spai0_scale(value, damping)
+    end
+    if eltype(values) <: AbstractFloat
+        if use_l1
+            return l1_jacobi_inverse(diagonal, scale, one(damping), rp, values, row)
+        elseif scaling == SPAI0WithL1OnZeroDiagonal && iszero(diagonal)
+            # PMIS can legitimately give this row an empty interpolation stencil.
+            # SPAI0 alone would then leave this component fixed for every RHS.
+            row_norm = zero(damping)
+            @inbounds for k in rp[row]:(rp[row + 1] - 1)
+                row_norm += abs(values[k])
+            end
+            return l1_jacobi_inverse(diagonal, row_norm, damping, rp, values, row)
+        end
+    end
+    return spai0_row_inverse(diagonal, scale, damping, rp, values, row)
+end
+
+@kernel function spai0_setup_kernel!(d, @Const(rp), @Const(cv), @Const(av), damping, scaling, n)
     i = @index(Global)
     if i <= n
-        diagonal = zero(eltype(d))
-        scale = zero(damping)
-        @inbounds for k in rp[i]:(rp[i + 1] - 1)
-            value = av[k]
-            scale += spai0_scale(value, damping)
-            cv[k] == i && (diagonal += value)
-        end
-        @inbounds d[i] = spai0_row_inverse(diagonal, scale, damping, rp, av, i)
+        @inbounds d[i] = jacobi_row_inverse(rp, cv, av, i, damping, scaling)
     end
 end
 
@@ -108,7 +142,7 @@ end
 
 function setup_smoother(
         A::StaticSparsityMatrixCSR{Tv}, config::SPAI0 = SPAI0();
-        reuse = nothing, reallocation_tracker = nothing
+        reuse = nothing, reallocation_tracker = nothing, scaling = SPAI0Scaling
     ) where {Tv}
     require_square_matrix(A, "SPAI0")
     compatible = reuse isa SPAI0State && reuse.n == matrix_nrows(A) &&
@@ -116,6 +150,7 @@ function setup_smoother(
         eltype(reuse.diagonal) === Tv
     if compatible
         reuse.config = config
+        reuse.scaling = scaling
         return update_smoother!(reuse, A)
     end
     old_diagonal = optional_property(reuse, :diagonal)
@@ -141,7 +176,7 @@ function setup_smoother(
         residual = nothing
     end
     state = SPAI0State(
-        diagonal, temporary, residual, config,
+        diagonal, temporary, residual, config, scaling,
         backend, matrix_batch_size(A), n
     )
     return update_smoother!(state, A)
@@ -155,7 +190,7 @@ function update_smoother!(state::SPAI0State, A::StaticSparsityMatrixCSR)
     )
     kernel!(
         state.diagonal, A.rowptr, A.colval, A.nzval, smoother_damping(state),
-        n; ndrange = n
+        state.scaling, n; ndrange = n
     )
     return state
 end
@@ -167,15 +202,9 @@ function update_smoother!(
     require_smoother_size_and_backend(state, A, "SPAI0")
     diagonal = state.diagonal
     damping = smoother_damping(state)
+    scaling = state.scaling
     foreach_cpu_row(matrix_nrows(A), matrix_batch_size(A)) do i
-        aii = zero(eltype(diagonal))
-        scale = zero(damping)
-        @inbounds for k in A.rowptr[i]:(A.rowptr[i + 1] - 1)
-            value = A.nzval[k]
-            scale += spai0_scale(value, damping)
-            A.colval[k] == i && (aii += value)
-        end
-        @inbounds diagonal[i] = spai0_row_inverse(aii, scale, damping, A.rowptr, A.nzval, i)
+        @inbounds diagonal[i] = jacobi_row_inverse(A.rowptr, A.colval, A.nzval, i, damping, scaling)
     end
     return state
 end

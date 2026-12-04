@@ -3,6 +3,7 @@ using Jutul.KAPreconditioners
 using LinearAlgebra
 using SparseArrays
 using Test
+import HYPRE
 
 function check_pmis_galerkin(H)
     for l in 1:(length(H.levels) - 1)
@@ -80,6 +81,75 @@ function check_pmis_memory(backend, ::Type{T}, interpolation, coarse_solver) whe
     @test nnz(changed_graph) == nnz(Bdev)
     @test_throws ArgumentError resetup_amg!(H, changed_graph, :memory)
     return @test Array(H.levels[1].A.nzval) == Array(Bdev.nzval)
+end
+
+function check_pmis_relaxation(backend)
+    KA = KAPreconditioners
+    # HYPRE 3.2.1 CreateSabs(theta=0.5, max_row_sum=0.9), PMIS, and
+    # Extended+i give P = [0, 0, 0.5, 1] on this graph.
+    A = sparse([0.0 -1 0 0; -0.1 2 0 0; 0 0 2 -1; 0 0 -1 2])
+    basis = [KA.backend_copy(backend, collect(e)) for e in eachcol(Matrix(1.0I, 4, 4))]
+    for interpolation in (ExtendedIInterpolation(), ClassicalInterpolation()), storage in (:map, :factorized, :none)
+        opts = AMGOptions(; coarsening = PMIS(), coarse_size = 2, interpolation, galerkin_storage = storage)
+        C = csr_matrix(A; backend)
+        H = setup_amg(C, opts)
+        @test diff(Array(H.levels[1].P.rowptr))[1:2] == [0, 0]
+        @test Array(H.levels[1].P.nzval) ≈ [0.5, 1]
+        for reuse in (:memory, :sparsity)
+            resetup_amg!(H, C, reuse)
+            M = hcat([Array(H * e) for e in basis]...)
+            @test rank(M) == 4
+        end
+    end
+
+    # With signed strength every row of this SPD matrix is weakened.
+    # BoomerAMG with relaxation type 18 falls back to one sweep: x = b/73.
+    n = 64
+    Id = Matrix(1.0I, n, n)
+    A = sparse(ones(n, n) + 9Id - 2reverse(Id; dims = 1))
+    b = KA.backend_copy(backend, ones(n))
+    H = setup_amg(csr_matrix(A; backend), AMGOptions(coarsening = PMIS()))
+    @test length(H.levels) == 1
+    @test Array(H * b) ≈ ones(n) / 73
+    if backend isa KA.KernelAbstractions.CPU
+        HYPRE.Init()
+        reference = HYPRE.BoomerAMG(
+            CoarsenType = 8, InterpType = 6, StrongThreshold = 0.5, MaxRowSum = 0.9,
+            MaxCoarseSize = 50, RelaxType = 18, CycleRelaxType = (9, 3), RelaxOrder = 0,
+            MaxIter = 1, Tol = 0.0, PrintLevel = 0
+        )
+        x = HYPRE.solve(reference, HYPRE.HYPREMatrix(A), HYPRE.HYPREVector(b))
+        @test H * b ≈ copy!(zeros(n), x)
+    end
+    for reuse in (:operators, :memory)
+        resetup_amg!(H, csr_matrix(-2A; backend), reuse)
+        @test Array(H * b) ≈ -ones(n) / 146
+    end
+    # Explicit SPAI0 still uses the requested sweep count.
+    for steps in (1, 2)
+        opts = AMGOptions(coarsening = PMIS(), coarse_solver = :spai0, coarse_steps = steps)
+        H = setup_amg(csr_matrix(A; backend), opts)
+        d = 10 / 163
+        @test Array(H * b) ≈ fill(steps == 1 ? d : d * (2 - 71d), n)
+    end
+    return
+end
+
+function check_absolute_row_sum(backend)
+    # HYPRE's double-precision CreateSabs drops the first two edges and
+    # retains the third for these Float32 inputs and thresholds.
+    for (d, a, m, expected) in (
+            (3.2f38, 2.5f37, 0.9f0, false),
+            (1.0f0, 1.0f-10, prevfloat(1.0f0), false),
+            (1.0f0, 0.2f0, 0.9f0, true),
+        )
+        C = csr_matrix(sparse([d a; a d]); backend)
+        for mode in (:absolute, :signed_fallback)
+            strong = Array(KAPreconditioners.strength(C, 0.5, m; strength_type = mode))
+            @test strong == [false, expected, expected, false]
+        end
+    end
+    return
 end
 
 function check_pmis_rerank(backend)
@@ -227,6 +297,8 @@ end
 
 @testset "PMIS symbolic AMG setup on KA CPU" begin
     backend = KAPreconditioners.KernelAbstractions.CPU()
+    check_pmis_relaxation(backend)
+    check_absolute_row_sum(backend)
     check_pmis_memory(backend, Float64, ExtendedIInterpolation(0.1, 2, 2), :lu)
     check_pmis_memory(backend, Float32, ClassicalInterpolation(), :spai0)
     check_pmis_rerank(backend)
@@ -247,6 +319,8 @@ if Base.find_package("CUDA") !== nothing
         @testset "PMIS symbolic AMG setup on CUDA" begin
             CUDA.allowscalar(false)
             backend = CUDA.CUDABackend()
+            check_pmis_relaxation(backend)
+            check_absolute_row_sum(backend)
             check_pmis_memory(backend, Float32, ExtendedIInterpolation(0.1, 2, 2), :spai0)
             check_pmis_memory(backend, Float64, ExtendedIInterpolation(), :lu)
             check_pmis_rerank(backend)
