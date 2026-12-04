@@ -936,11 +936,10 @@ function evaluate_objective(
         G::AbstractSumObjective, model, packed_steps::AdjointPackedResult;
         kwarg...
     )
-    obj = 0.0
-    for i in 1:length(packed_steps)
+    function contribution(i)
         packed = packed_steps[i]
         si = packed.step_info
-        obj += G(
+        return G(
             model,
             packed.state,
             si[:dt],
@@ -948,7 +947,7 @@ function evaluate_objective(
             packed.forces
         )
     end
-    return obj
+    return sum(contribution, eachindex(packed_steps))
 end
 
 function evaluate_objective(G::AbstractGlobalObjective, model, packed_steps::AdjointPackedResult; input_data = missing)

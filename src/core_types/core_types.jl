@@ -1701,6 +1701,10 @@ function Base.length(r::AdjointPackedResult)
     return length(r.states)
 end
 
+function Base.eachindex(r::AdjointPackedResult)
+    return eachindex(r.states)
+end
+
 function AdjointPackedResult(r::SimResult, case::JutulCase; strict = false)
     return AdjointPackedResult(r, case.forces; strict = strict)
 end
