@@ -13,7 +13,7 @@ using Logging
 using Printf
 using Dates
 # Lightweight threads
-using Polyester
+import ScopedValues, ThreadTeams
 # Linear solvers and preconditioners
 using ILUZero
 using LinearOperators
@@ -53,6 +53,7 @@ timeit_debug_enabled() = false
 function threaded_loop
 
 end
+include("core_types/contexts/batch.jl")
 # Separate module for CSR backend
 include("StaticCSR/StaticCSR.jl")
 using .StaticCSR

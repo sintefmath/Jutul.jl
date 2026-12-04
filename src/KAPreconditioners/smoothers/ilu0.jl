@@ -654,7 +654,7 @@ function update_ilu_cpu!(state::ILU0State, A::StaticSparsityMatrixCSR{Tv, Ti}, s
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
+        batch_for(1:count) do q
             i = rows[level_start + q - 1]
             @inbounds for k in rowptr[i]:(diagonal[i] - one(Ti))
                 j = colval[k]
@@ -693,7 +693,7 @@ function update_ilu_cpu!(state::DILUState, A::StaticSparsityMatrixCSR{Tv, Ti}, s
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
+        batch_for(1:count) do q
             i = rows[level_start + q - 1]
             diagonal = dilu_values[diagonal_index[i]]
             @inbounds for k in rowptr[i]:(diagonal_index[i] - one(Ti))
@@ -794,12 +794,12 @@ function ilu_solve_cpu!(x, state::ILU0State, b, work, schedule)
     rowptr = state.rowptr
     colval = state.colval
     diagonal = state.diagonal_positions
-    offsets, rows = schedule[1], schedule[2]
+    offsets, lower_rows = schedule[1], schedule[2]
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
-            i = rows[level_start + q - 1]
+        batch_for(1:count) do q
+            i = lower_rows[level_start + q - 1]
             value = b[i]
             @inbounds for k in rowptr[i]:(diagonal[i] - 1)
                 j = colval[k]
@@ -809,12 +809,12 @@ function ilu_solve_cpu!(x, state::ILU0State, b, work, schedule)
         end
     end
     damping = smoother_damping(state)
-    offsets, rows = schedule[3], schedule[4]
+    offsets, upper_rows = schedule[3], schedule[4]
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
-            i = rows[level_start + q - 1]
+        batch_for(1:count) do q
+            i = upper_rows[level_start + q - 1]
             value = work[i]
             @inbounds for k in (diagonal[i] + 1):(rowptr[i + 1] - 1)
                 j = colval[k]
@@ -845,12 +845,12 @@ function ilu_solve_cpu!(x, state::DILUState, b, work, schedule)
     rowptr = state.rowptr
     colval = state.colval
     diagonal = state.diagonal_positions
-    offsets, rows = schedule[1], schedule[2]
+    offsets, lower_rows = schedule[1], schedule[2]
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
-            i = rows[level_start + q - 1]
+        batch_for(1:count) do q
+            i = lower_rows[level_start + q - 1]
             value = b[i]
             @inbounds for k in rowptr[i]:(diagonal[i] - 1)
                 j = colval[k]
@@ -860,12 +860,12 @@ function ilu_solve_cpu!(x, state::DILUState, b, work, schedule)
         end
     end
     damping = smoother_damping(state)
-    offsets, rows = schedule[3], schedule[4]
+    offsets, upper_rows = schedule[3], schedule[4]
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
-            i = rows[level_start + q - 1]
+        batch_for(1:count) do q
+            i = upper_rows[level_start + q - 1]
             correction = zero(eltype(x))
             @inbounds for k in (diagonal[i] + 1):(rowptr[i + 1] - 1)
                 j = colval[k]
@@ -970,12 +970,12 @@ function ilu_smooth_result_cpu!(x, A, b, state::ILU0State, work, correction, sch
     rowptr = state.rowptr
     colval = state.colval
     diagonal = state.diagonal_positions
-    offsets, rows = schedule[1], schedule[2]
+    offsets, lower_rows = schedule[1], schedule[2]
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
-            i = rows[level_start + q - 1]
+        batch_for(1:count) do q
+            i = lower_rows[level_start + q - 1]
             value = b[i]
             @inbounds for k in rowptr[i]:(rowptr[i + 1] - 1)
                 j = colval[k]
@@ -986,12 +986,12 @@ function ilu_smooth_result_cpu!(x, A, b, state::ILU0State, work, correction, sch
         end
     end
     damping = smoother_damping(state)
-    offsets, rows = schedule[3], schedule[4]
+    offsets, upper_rows = schedule[3], schedule[4]
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
-            i = rows[level_start + q - 1]
+        batch_for(1:count) do q
+            i = upper_rows[level_start + q - 1]
             value = work[i]
             @inbounds for k in (diagonal[i] + 1):(rowptr[i + 1] - 1)
                 j = colval[k]
@@ -1026,12 +1026,12 @@ function ilu_smooth_result_cpu!(x, A, b, state::DILUState, work, correction, sch
     rowptr = state.rowptr
     colval = state.colval
     diagonal = state.diagonal_positions
-    offsets, rows = schedule[1], schedule[2]
+    offsets, lower_rows = schedule[1], schedule[2]
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
-            i = rows[level_start + q - 1]
+        batch_for(1:count) do q
+            i = lower_rows[level_start + q - 1]
             value = b[i]
             @inbounds for k in rowptr[i]:(rowptr[i + 1] - 1)
                 j = colval[k]
@@ -1042,12 +1042,12 @@ function ilu_smooth_result_cpu!(x, A, b, state::DILUState, work, correction, sch
         end
     end
     damping = smoother_damping(state)
-    offsets, rows = schedule[3], schedule[4]
+    offsets, upper_rows = schedule[3], schedule[4]
     for level in 1:(length(offsets) - 1)
         level_start = offsets[level]
         count = offsets[level + 1] - level_start
-        @batch for q in 1:count
-            i = rows[level_start + q - 1]
+        batch_for(1:count) do q
+            i = upper_rows[level_start + q - 1]
             value = work[i]
             diagonal_inverse = inverse_diagonal[i]
             @inbounds for k in (diagonal[i] + 1):(rowptr[i + 1] - 1)

@@ -17,7 +17,7 @@ host-side execution per submodel through
 `DeviceExecutionMode`.
 
 `minbatch` is the minimum number of entries per CPU batch. CPU loops use
-Polyester and execute directly when there is only one batch; accelerator
+ThreadTeams and execute directly when there is only one batch. Accelerator
 backends launch KernelAbstractions kernels.
 
 `workgroupsize` accepts a positive size or `nothing` or `0` for automatic

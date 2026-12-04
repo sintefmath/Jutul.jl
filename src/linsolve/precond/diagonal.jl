@@ -23,7 +23,7 @@ end
 function diagonal_precond!(Diag, A, jac)
     D = Diag.D
     mb = minbatch(A)
-    return @batch minbatch = mb for i in eachindex(D)
+    return batch_for(eachindex(D); minbatch = mb) do i
         @inbounds D[i] = diagonal_precond(A, i, jac)
     end
 end
@@ -46,7 +46,7 @@ function operator_nrows(jac::DiagonalPreconditioner)
 end
 
 function diag_parmul!(x, D, y, mb)
-    return @batch minbatch = mb for i in eachindex(x, y, D)
+    return batch_for(eachindex(x, y, D); minbatch = mb) do i
         @inbounds x[i] = D[i] * y[i]
     end
 end
@@ -54,7 +54,7 @@ end
 function ldiv!(x, Diag::DiagonalPrecondFactorization, y)
     mb = Diag.minbatch
     D = Diag.D
-    return @batch minbatch = mb for i in eachindex(x, y, D)
+    return batch_for(eachindex(x, y, D); minbatch = mb) do i
         @inbounds x[i] = D[i] * y[i]
     end
 end

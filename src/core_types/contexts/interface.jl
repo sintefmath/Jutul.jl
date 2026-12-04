@@ -39,7 +39,7 @@ end
 
 Evaluate `F(i)` for `i in 1:N` using the threading of `context`. Loops with
 fewer than two chunks of `minbatch(context)` entities run serially on the
-calling thread, since launching tasks or Polyester workers costs more than the
+calling thread, since launching tasks or ThreadTeams workers costs more than the
 loop itself for small entity counts (e.g. the cells of a small 1D model). Pass a
 thread type `Symbol` instead of the context to loop over worker batches.
 """
@@ -64,9 +64,7 @@ function threaded_loop(F, N, threads::Symbol; do_wait = true)
             F(i)
         end
     elseif threads == :batch
-        @batch for i in 1:N
-            F(i)
-        end
+        batch_for(F, 1:N)
     else
         throw(ArgumentError("Unknown thread_type $threads"))
     end
@@ -98,11 +96,7 @@ function threaded_loop_minbatch(F, N::Integer, N_batches::Integer, minbatch::Int
                 end
             end
         elseif threads == :batch
-            @batch for batch in 1:N_batches
-                for i in load_balanced_interval(batch, N, N_batches)
-                    F(i)
-                end
-            end
+            batch_for(F, 1:N; max_workers = N_batches)
         else
             throw(ArgumentError("Unknown thread_type $threads"))
         end

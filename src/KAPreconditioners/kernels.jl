@@ -311,17 +311,7 @@ const CPU_THREAD_THRESHOLD = 8_192
         f, n::Int,
         min_batch::Int = CPU_THREAD_THRESHOLD
     )
-    number_of_batches = clamp(n ÷ min_batch, 1, Threads.nthreads())
-    if number_of_batches > 1
-        @batch minbatch = min_batch for i in 1:n
-            @inbounds f(i)
-        end
-    else
-        @inbounds for i in 1:n
-            f(i)
-        end
-    end
-    return nothing
+    return batch_for(f, 1:n; minbatch = min_batch)
 end
 
 @inline function csr_row_product(A, x, row, ::Type{T}) where {T}

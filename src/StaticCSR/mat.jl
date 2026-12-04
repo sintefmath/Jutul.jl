@@ -94,7 +94,7 @@ function LinearAlgebra.mul!(y::AbstractVector, A::StaticSparsityMatrixCSR, x::Ab
 end
 
 function csr_mul_add!(y::AbstractVector{Ty}, nzval, rowval, colptr, x, n, mb, α, ::Val{do_increment}) where {do_increment, Ty}
-    return @batch minbatch = mb for row in 1:n
+    return batch_for(1:n; minbatch = mb) do row
         v = zero(Ty)
         @inbounds start = colptr[row]
         @inbounds stop = colptr[row + 1] - 1
@@ -140,7 +140,7 @@ function in_place_mat_mat_mul!(M::CSR, A::CSR, B::CSC) where {CSR <: StaticSpars
     nz = nonzeros(M)
     n = size(M, 1)
     mb = max(n ÷ nthreads(A), minbatch(A))
-    return @batch minbatch = mb for row in 1:n
+    return batch_for(1:n; minbatch = mb) do row
         for pos in nzrange(M, row)
             @inbounds col = columns[pos]
             @inbounds nz[pos] = rowcol_prod(A, B, row, col)
@@ -153,7 +153,7 @@ function in_place_mat_mat_mul!(M::CSC, A::CSR, B::CSC) where {CSR <: StaticSpars
     nz = nonzeros(M)
     n = size(M, 2)
     mb = max(n ÷ nthreads(A), minbatch(A))
-    return @batch minbatch = mb for col in 1:n
+    return batch_for(1:n; minbatch = mb) do col
         for pos in nzrange(M, col)
             @inbounds row = rows[pos]
             @inbounds nz[pos] = rowcol_prod(A, B, row, col)

@@ -1,7 +1,7 @@
 module StaticCSR
-using SparseArrays, StaticArrays, Polyester, LinearAlgebra
+using SparseArrays, StaticArrays, LinearAlgebra
 
-import Jutul: threaded_loop
+import Jutul: batch_for, threaded_loop
 
 export StaticSparsityMatrixCSR, colvals, static_sparsity_sparse
 export nthreads, minbatch
