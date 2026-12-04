@@ -29,12 +29,11 @@ KernelAbstractions kernels. It defaults to `false` for the CPU backend, where
 the regular host-parallel path is generally preferable, and to `true` for
 accelerator backends, which require kernel evaluation for device arrays.
 
-`secondary_scheme` selects host secondary-variable scheduling: `:flat` (default),
-`:fused` (cache tiling using `minbatch` entities per tile), or `:strided`
-(up to four interleaved batches per worker). See [`secondary_scheme`](@ref).
-The non-default schemes require `use_kernels_for_secondary=false`.
-For example, `transfer_to_backend(sim, CPU(); secondary_scheme=:fused)` enables
-tiling through the regular backend-transfer interface.
+`secondary_scheme` selects among `:flat` (default),
+`:fused` (CPU cache tiling or one kernel per entity type), or `:strided`
+(up to four interleaved CPU batches per worker). Fused updates require
+entity-local dependencies. Strided updates require
+`use_kernels_for_secondary=false`. See [`secondary_scheme`](@ref).
 
 `float_type` and `index_type` select assembly and state storage. The
 `linear_float_type` and `linear_index_type` keywords select the linearized
@@ -110,7 +109,7 @@ function KernelAbstractionsContext(
         )
     end
     check_secondary_scheme(secondary_scheme)
-    if secondary_scheme != :flat && use_kernels_for_secondary
+    if secondary_scheme == :strided && use_kernels_for_secondary
         throw(ArgumentError("secondary_scheme=$secondary_scheme requires host evaluation on a CPU backend"))
     end
     return KernelAbstractionsContext{typeof(backend), F, I, typeof(matrix_layout), LF, LI, secondary_scheme}(
@@ -279,4 +278,18 @@ function secondary_variable_loop!(state, model, k::Symbol, ctx::KernelAbstractio
         wait_for_kernel(event, ctx)
     end
     return event
+end
+
+@kernel function fused_secondary_variable_update_kernel!(state, model, vars, names)
+    i = @index(Global)
+    foreach(names) do name
+        Jutul.update_secondary_variable_tile!(state, model, vars, name, i:i)
+    end
+end
+
+function fused_secondary_variable_loop!(state, model, vars, names, count, ctx)
+    kernel! = context_kernel(fused_secondary_variable_update_kernel!, ctx)
+    event = kernel!(state, model, vars, names; ndrange = count)
+    wait_for_kernel(event, ctx)
+    return nothing
 end

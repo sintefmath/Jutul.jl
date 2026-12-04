@@ -923,16 +923,22 @@ struct GenericAutoDiffCache{N, E, ∂x, A, P, M, D, VM} <: JutulAutoDiffCache wh
     function GenericAutoDiffCache(T, nvalues_per_entity::I, entity::JutulEntity, sparsity::Vector{Vector{I}}, nt, ns; has_diagonal = true, global_map = TrivialGlobalMap(), context = DefaultContext()) where {I}
         @assert nt > 0
         @assert ns > 0
-        counts = map(length, sparsity)
+        pos = Vector{Int}(undef, length(sparsity) + 1)
+        pos[1] = 1
+        for i in eachindex(sparsity)
+            pos[i + 1] = pos[i] + length(sparsity[i])
+        end
         # Create value storage with AD type
-        num_entities_touched = sum(counts)
+        num_entities_touched = pos[end] - 1
         v = zeros(T, nvalues_per_entity, num_entities_touched)
         A = typeof(v)
         # Create various index mappings + alignment from sparsity
-        variables = vcat(sparsity...)
-        pos = cumsum(vcat(1, counts))
+        variables = Vector{Int}(undef, num_entities_touched)
+        for i in eachindex(sparsity)
+            row = sparsity[i]
+            copyto!(variables, pos[i], row, 1, length(row))
+        end
         P = typeof(pos)
-        variables = convert(P, variables)
         algn = allocate_jacobian_positions(I, nvalues_per_entity, number_of_partials(T), num_entities_touched, matrix_layout(context))
         if has_diagonal
             # Create indices into the self-diagonal part if requested, asserting that the diagonal is present

@@ -25,13 +25,15 @@ function Jutul.KernelExecution.launch_threaded_loop(
     return nothing
 end
 
-struct EventlessTestVariable <: Jutul.ScalarVariable end
-Jutul.get_dependencies(::EventlessTestVariable, model) = (:Input,)
+struct EventlessTestVariable{Dependency} <: Jutul.ScalarVariable end
+EventlessTestVariable() = EventlessTestVariable{:Input}()
+Jutul.get_dependencies(::EventlessTestVariable{Dependency}, model) where {Dependency} =
+    (Dependency,)
 function Jutul.update_secondary_variable!(
-        dest, ::EventlessTestVariable, model, dependencies, ix
-    )
+        dest, ::EventlessTestVariable{Dependency}, model, dependencies, ix
+    ) where {Dependency}
     for i in ix
-        dest[i] = dependencies.Input[i] + 1
+        dest[i] = dependencies[Dependency][i] + 1
     end
     return dest
 end
@@ -86,4 +88,15 @@ end
     @test backend.synchronizations == count
     Jutul.synchronize(ctx)
     @test state.Output == [2, 3, 4]
+
+    vars = (Output = EventlessTestVariable(), Dependent = EventlessTestVariable{:Output}())
+    model = Jutul.JutulStorage(;
+        context = ctx, secondary_variables = vars, vars...
+    )
+    state = (Output = zeros(Int, 3), Dependent = zeros(Int, 3), Input = [1, 2, 3])
+    count = backend.synchronizations
+    Jutul.update_secondary_variables_state!(state, model)
+    @test state.Output == [2, 3, 4]
+    @test state.Dependent == [3, 4, 5]
+    @test backend.synchronizations == count + 1
 end
