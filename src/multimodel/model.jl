@@ -1343,14 +1343,15 @@ function reset_previous_state!(storage, model::MultiModel, state0)
     return nothing
 end
 
-function update_after_step!(storage, model::MultiModel, dt, forces; targets = submodels_symbols(model), kwarg...)
+function update_after_step!(storage, model::MultiModel, dt, forces; targets = submodels_symbols(model), report_cells = nothing, kwarg...)
     report = JUTUL_OUTPUT_TYPE()
     for key in targets
         host = host_evaluation_entry(storage, key)
         substorage, submodel = submodel_evaluation_pair(storage, model, key)
         local_forces = forces_for_evaluation(forces, host)
+        sub_cells = isnothing(report_cells) ? nothing : get(report_cells, key, nothing)
         report[key] = update_after_step!(
-            substorage, submodel, dt, local_forces[key]; kwarg...
+            substorage, submodel, dt, local_forces[key]; report_cells = sub_cells, kwarg...
         )
     end
     synchronize_host_models_to_backend!(

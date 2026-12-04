@@ -1003,18 +1003,27 @@ function update_parameters_before_step!(state, parameters, storage, model, dt, f
     return nothing
 end
 
-function update_after_step!(storage, model, dt, forces; kwarg...)
+"""
+    update_after_step!(storage, model, dt, forces; report_cells = nothing, kwarg...)
+
+Update the model after a converged step and make the current state the
+previous state. Returns the change of each variable over the step (see
+`variable_change_report`). If `report_cells` is given, the change of variables
+defined on `Cells()` is only reported over these cells. For a `MultiModel`,
+`report_cells` maps submodel labels to cells, and submodels without an entry
+are reported over all cells.
+"""
+function update_after_step!(storage, model, dt, forces; report_cells = nothing, kwarg...)
     state = storage.state
     state0 = storage.state0
     report = OrderedDict{Symbol, Any}()
     defs = storage.variable_definitions
     pvar = defs.primary_variables
-    for k in keys(pvar)
-        report[k] = variable_change_report(state[k], state0[k], pvar[k], model.context)
-    end
     svar = defs.secondary_variables
-    for k in keys(svar)
-        report[k] = variable_change_report(state[k], state0[k], svar[k], model.context)
+    for vars in (pvar, svar), (k, var) in pairs(vars)
+        X = report_subset(state[k], var, report_cells)
+        X0 = report_subset(state0[k], var, report_cells)
+        report[k] = variable_change_report(X, X0, var, model.context)
     end
     update_after_step!(storage, model.domain, model, dt, forces; kwarg...)
     update_after_step!(storage, model.system, model, dt, forces; kwarg...)
@@ -1031,6 +1040,15 @@ function update_after_step!(storage, model, dt, forces; kwarg...)
         update_values!(state0[key], state[key], model.context)
     end
     return report
+end
+
+report_subset(X, var, ::Nothing) = X
+
+function report_subset(X, var, cells)
+    if associated_entity(var) == Cells()
+        X = selectdim(X, ndims(X), cells)
+    end
+    return X
 end
 
 """

@@ -226,6 +226,34 @@ end
     @test Jutul.report_stats(result.reports).newtons == sum(step -> step[:solved], (step for report in result.reports for ministep in report[:ministeps] for step in ministep[:steps]))
 end
 
+@testset "Application API: variable change report over a subset of cells" begin
+    single = TestInterfaceModule.interface_model(4)
+    multi = MultiModel((M1 = TestInterfaceModule.interface_model(4), M2 = TestInterfaceModule.interface_model(4)))
+    s0 = setup_state(single, Dict(:A => 0.0, :B => 0.0))
+    sim = Simulator(single, state0 = s0)
+    sim.storage.state0[:A] .= [1.0, 2.0, 3.0, 4.0]
+    change = Jutul.update_after_step!(sim.storage, single, 1.0, setup_forces(single); report_cells = 2:3)[:A]
+    @test change.n == 2
+    @test change.dx.sum ≈ 5.0
+    @test change.dx.max ≈ 3.0
+    @test all(iszero, sim.storage.state0[:A])
+    s0 = setup_state(
+        multi,
+        M1 = setup_state(multi[:M1], Dict(:A => 0.0, :B => 0.0)),
+        M2 = setup_state(multi[:M2], Dict(:A => 0.0, :B => 0.0)),
+    )
+    sim = Simulator(multi, state0 = s0)
+    for k in (:M1, :M2)
+        sim.storage[k].state0[:A] .= [1.0, 2.0, 3.0, 4.0]
+    end
+    report = Jutul.update_after_step!(sim.storage, multi, 1.0, setup_forces(multi); report_cells = Dict(:M1 => 2:3))
+    # Submodels without an entry are reported over all cells
+    @test report[:M1][:A].n == 2
+    @test report[:M1][:A].dx.sum ≈ 5.0
+    @test report[:M2][:A].n == 4
+    @test report[:M2][:A].dx.sum ≈ 10.0
+end
+
 @testset "Application API: convergence criteria" begin
     tolerances = Dict(:default => 1.0e-3, :eq_a => 1.0e-8, :eq_b => Dict(:AbsMax => 1.0e-9))
     result = TestInterfaceModule.simulate_interface_model(tolerances = tolerances)
