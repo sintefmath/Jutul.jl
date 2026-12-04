@@ -132,6 +132,7 @@ function check_pmis_relaxation(backend)
         d = 10 / 163
         @test Array(H * b) ≈ fill(steps == 1 ? d : d * (2 - 71d), n)
     end
+    return
 end
 
 function check_absolute_row_sum(backend)
@@ -148,6 +149,7 @@ function check_absolute_row_sum(backend)
             @test strong == [false, expected, expected, false]
         end
     end
+    return
 end
 
 function check_pmis_rerank(backend)
