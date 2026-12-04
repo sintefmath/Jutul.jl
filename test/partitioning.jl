@@ -1,5 +1,13 @@
 using Jutul, Test, SparseArrays, LinearAlgebra
 
+# Records the graph passed to it (see the hypergraph tests)
+struct InspectPartitioner <: Jutul.JutulPartitioner end
+const INSPECTED_GRAPH = Ref{Any}()
+function Jutul.partition(::InspectPartitioner, A, n)
+    INSPECTED_GRAPH[] = (A, n)
+    return Jutul.partition(LinearPartitioner(), A, n)
+end
+
 import Jutul: setup_partitioner_hypergraph, partition_hypergraph
 import Jutul: process_partition
 
@@ -124,6 +132,17 @@ import Jutul: process_partition
         # The number of parts is used for partitioners other than Metis
         N_line = [1 2 3 4 5 6 7 8 9; 2 3 4 5 6 7 8 9 10]
         @test partition_hypergraph(N_line, 2, LinearPartitioner(), num_nodes = 10) == [1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+        # The graph passed to non-Metis partitioners is sparse, with the node
+        # weights on the diagonal and symmetric edge weights
+        w_n = collect(1:10)
+        w_e = collect(11:19)
+        partition_hypergraph(N_line, 3, InspectPartitioner(), num_nodes = 10, node_weights = w_n, edge_weights = w_e)
+        A, n = INSPECTED_GRAPH[]
+        @test issparse(A)
+        @test n == 3
+        @test nnz(A) == 10 + 2 * 9
+        @test [A[i, i] for i in 1:10] == w_n
+        @test all(f -> A[f, f + 1] == A[f + 1, f] == w_e[f], 1:9)
 
         if Sys.islinux()
             using KaHyPar
