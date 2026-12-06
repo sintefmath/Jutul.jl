@@ -87,7 +87,8 @@ end
 
 function MultiLinearizedSystem(subsystems, context, layout; r = nothing, dx = nothing, reduction = nothing)
     n = 0
-    schur_buffer = []
+    # The Schur solve uses two buffers per eliminated block, indexed by block.
+    schur_buffer = Any[nothing]
     urng = 1:size(subsystems, 1)
     for i in urng
         J = subsystems[i, i].jac
@@ -99,17 +100,13 @@ function MultiLinearizedSystem(subsystems, context, layout; r = nothing, dx = no
         else
             bz = size(e, 1)
         end
-        # Match the subsystem residual's scalar type and storage backend.
-        buffer = similar(vec(subsystems[i, i].r_buffer), ni * bz)
-        fill!(buffer, zero(eltype(buffer)))
-        if i == 1
-            push!(schur_buffer, buffer)
-        else
-            # Need two buffers of same size for Schur complement
+        if i > 1 && reduction === :schur_apply
+            prototype = vec(subsystems[i, i].r_buffer)
+            buffer = similar(prototype, ni * bz)
             second_buffer = similar(buffer)
+            fill!(buffer, zero(eltype(buffer)))
             fill!(second_buffer, zero(eltype(second_buffer)))
-            b = (buffer, second_buffer)
-            push!(schur_buffer, b)
+            push!(schur_buffer, (buffer, second_buffer))
         end
         n += ni
     end
