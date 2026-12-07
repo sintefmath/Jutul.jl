@@ -185,8 +185,9 @@ function setup_adjoint_storage(
     if parameter_sim !== parameter_host
         # Accumulate the residual contribution on the backend throughout the sweep.
         residual = parameter_sim.storage.LinearizedSystem.r_buffer
-        dims = (n_param,)
-        if !isnothing(n_objective)
+        if isnothing(n_objective)
+            dims = (n_param,)
+        else
             dims = (n_param, n_objective)
         end
         parameter_gradient = similar(residual, dims)
@@ -620,7 +621,7 @@ function update_sensitivities!(∇G, i, G, adjoint_storage, state0, state, state
         recorder_reset!(progress_recorder(s), step = report_step, time = current_time)
     end
     λ = next_lagrange_multiplier!(adjoint_storage, i, G, state0, state, state_next, packed_steps)
-    # λ, t, dt, forces
+    size(λ) == size(∇G) || error("Lagrange multiplier size $(size(λ)) does not match gradient size $(size(∇G))")
     @assert all(isfinite, λ) "Non-finite lagrange multiplier found in step $i. Linear solver failure?"
     # ∇ₚG = Σₙ (∂Fₙ / ∂p)ᵀ λₙ
     # Increment gradient
