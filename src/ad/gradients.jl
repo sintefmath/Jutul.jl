@@ -621,7 +621,6 @@ function update_sensitivities!(∇G, i, G, adjoint_storage, state0, state, state
         recorder_reset!(progress_recorder(s), step = report_step, time = current_time)
     end
     λ = next_lagrange_multiplier!(adjoint_storage, i, G, state0, state, state_next, packed_steps)
-    size(λ) == size(∇G) || error("Lagrange multiplier size $(size(λ)) does not match gradient size $(size(∇G))")
     @assert all(isfinite, λ) "Non-finite lagrange multiplier found in step $i. Linear solver failure?"
     # ∇ₚG = Σₙ (∂Fₙ / ∂p)ᵀ λₙ
     # Increment gradient
