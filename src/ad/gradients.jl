@@ -208,7 +208,8 @@ function setup_adjoint_storage(
         state0_map, = variable_mapper(state0_model, :primary)
         n_state0 = number_of_degrees_of_freedom(state0_model)
         state0_vec = zeros(n_state0)
-        state0_buf = similar(storage.lagrange, n_state0)
+        T_l = eltype(storage.lagrange)
+        state0_buf = gradient_vec_or_mat(T_l, n_state0, n_objective)
         state0_device = similar(state0_buf)
     else
         state0_map = missing
@@ -1042,6 +1043,8 @@ end
 
 gradient_vec_or_mat(n, ::Nothing) = zeros(n)
 gradient_vec_or_mat(n, m) = zeros(n, m)
+gradient_vec_or_mat(T, n, ::Nothing) = zeros(T, n)
+gradient_vec_or_mat(T, n, m) = zeros(T, n, m)
 
 function variable_mapper(
         model::SimulationModel, type = :primary;
