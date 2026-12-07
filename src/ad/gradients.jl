@@ -334,9 +334,12 @@ end
 
 function solve_adjoint_sensitivities!(∇G, storage, packed_steps::AdjointPackedResult, G; objective_sparsity_steps = missing, info_level = 0)
     state0 = packed_steps.state0
+    nobj = storage[:n_objective]
     if storage[:multiple_rhs]
         ∇G isa AbstractMatrix || error("Expected ∇G to be a matrix for multiple objective rhs, but got $(typeof(∇G)) with size $(size(∇G))")
-        size(∇G, 2) == storage[:n_objective]
+        size(∇G, 2) == nobj || error("Expected ∇G to have $(nobj) columns for multiple objective rhs, but got $(size(∇G, 2))")
+    else
+        nobj == 1 || error("Expected ∇G to be a vector for single objective rhs, but got $(typeof(∇G)) with size $(size(∇G))")
     end
     G = adjoint_wrap_objective(G, storage.forward.model)
     # Do sparsity detection if not already done.
