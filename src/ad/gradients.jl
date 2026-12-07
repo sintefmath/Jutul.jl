@@ -207,7 +207,7 @@ function setup_adjoint_storage(
         state0_model = storage.objective.model
         state0_map, = variable_mapper(state0_model, :primary)
         n_state0 = number_of_degrees_of_freedom(state0_model)
-        state0_vec = zeros(n_state0)
+        state0_vec = gradient_vec_or_mat(n_state0, n_objective)
         T_l = eltype(storage.lagrange)
         state0_buf = gradient_vec_or_mat(T_l, n_state0, n_objective)
         state0_device = similar(state0_buf)
