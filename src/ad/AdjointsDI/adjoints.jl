@@ -330,8 +330,6 @@ function setup_adjoint_storage_generic(
     storage[:dynamic_buffer_parameters] = dbuf_prm
     storage[:dynamic_buffer_state0] = dbuf_state0
     storage[:dynamic_buffer] = dG_dyn
-    storage[:dynamic_buffer_parameters] = view(dG_dyn, 1:N_prm)
-    storage[:dynamic_buffer_state0] = view(dG_dyn, (N_prm + 1):(N_prm + N_state0))
 
     H = AdjointObjectiveHelper(F_dynamic, G, packed_steps)
     storage[:adjoint_objective_helper] = H
@@ -352,11 +350,18 @@ function setup_adjoint_storage_generic(
         λ = storage.lagrange
         storage[:lagrange_host] = zeros(eltype(λ), length(λ) + 1)
     end
+    function newvector(n)
+        if has_multiple_rhs
+            return zeros(n, n_objective)
+        else
+            return zeros(n)
+        end
+    end
     if use_di
-        storage[:dparam] = zeros(storage[:n_dynamic])
+        storage[:dparam] = newvector(storage[:n_dynamic])
     else
         # state0 is a bit strange
-        storage[:dparam] = zeros(N_prm)
+        storage[:dparam] = newvector(N_prm)
     end
 
     return storage
