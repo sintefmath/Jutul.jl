@@ -186,6 +186,7 @@ function setup_adjoint_storage_generic(
             n_objective = nothing
         end
     end
+    has_multiple_rhs = !isnothing(n_objective)
     packed_steps = set_packed_result_dynamic_values!(packed_steps, case; packed_forces)
     if ismissing(backend)
         backend = Jutul.default_di_backend(sparse = di_sparse)
@@ -315,10 +316,23 @@ function setup_adjoint_storage_generic(
     storage[:n_static] = length(X)
     storage[:n_dynamic] = length(Y)
     # Buffer used for dynamic gradient storage
-    dG_dyn = similar(Y)
+    prm_idx = 1:N_prm
+    state0_idx = (N_prm + 1):(N_prm + N_state0)
+    if has_multiple_rhs
+        dG_dyn = zeros(eltype(Y), storage[:n_dynamic], n_objective)
+        dbuf_prm = view(dG_dyn, prm_idx, :)
+        dbuf_state0 = view(dG_dyn, state0_idx, :)
+    else
+        dG_dyn = similar(Y)
+        dbuf_prm = view(dG_dyn, prm_idx)
+        dbuf_state0 = view(dG_dyn, state0_idx)
+    end
+    storage[:dynamic_buffer_parameters] = dbuf_prm
+    storage[:dynamic_buffer_state0] = dbuf_state0
     storage[:dynamic_buffer] = dG_dyn
     storage[:dynamic_buffer_parameters] = view(dG_dyn, 1:N_prm)
     storage[:dynamic_buffer_state0] = view(dG_dyn, (N_prm + 1):(N_prm + N_state0))
+
     H = AdjointObjectiveHelper(F_dynamic, G, packed_steps)
     storage[:adjoint_objective_helper] = H
     if do_prep && deps_ad == :di
