@@ -96,7 +96,13 @@ function solve_and_differentiate_for_optimization(
             # Some optimizers use the return value beyond a single call. So we
             # create a new gradient array each time to avoid having this be aliased
             # with a previous output.
-            g = similar(x)
+            if S[:multiple_rhs]
+                n_rhs = size(S[:rhs], 2)
+                n_prm = length(x)
+                g = zeros(eltype(x), n_prm, n_rhs)
+            else
+                g = similar(x)
+            end
             t_reverse = @elapsed try
                 Jutul.AdjointsDI.solve_adjoint_generic!(
                     g, x, setup_from_vector, S, packed_steps, objective,
