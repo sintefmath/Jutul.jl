@@ -720,15 +720,15 @@ function next_lagrange_multiplier!(adjoint_storage, i, G, state0, state, state_n
     end
     # We have the right hand side, assemble the Jacobian and solve for the Lagrange multiplier
     lsolve = adjoint_storage.forward_config[:linear_solver]
+    lsys = forward_sim.storage.LinearizedSystem
     dx = adjoint_storage.dx
     if adjoint_storage.multiple_rhs
         lsolve_arg = (dx = dx, r = rhs)
     else
         lsolve_arg = NamedTuple()
-    end
-    lsys = forward_sim.storage.LinearizedSystem
-    if adjoint_storage.rhs_transfer_needed
-        lsys.r_buffer .= rhs
+        if adjoint_storage.rhs_transfer_needed
+            lsys.r_buffer .= rhs
+        end
     end
     @tic "linear solve" lstats = linear_solve!(lsys, lsolve, forward_sim.model, forward_sim.storage; lsolve_arg...)
     adjoint_transfer_canonical_order!(λ, dx, forward_sim.model, to_canonical = true)
