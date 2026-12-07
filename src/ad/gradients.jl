@@ -309,6 +309,7 @@ function setup_adjoint_storage_base(
     storage[:rhs] = rhs
     storage[:n_forward] = n_var
     storage[:multiple_rhs] = multiple_rhs
+    storage[:n_objective] = @something n_objective 1
     storage[:rhs_transfer_needed] = rhs_transfer_needed
     storage[:forward_config] = simulator_config(forward_sim, linear_solver = linear_solver, info_level = info_level)
 
@@ -333,6 +334,10 @@ end
 
 function solve_adjoint_sensitivities!(∇G, storage, packed_steps::AdjointPackedResult, G; objective_sparsity_steps = missing, info_level = 0)
     state0 = packed_steps.state0
+    if storage[:multiple_rhs]
+        ∇G isa AbstractMatrix || error("Expected ∇G to be a matrix for multiple objective rhs, but got $(typeof(∇G)) with size $(size(∇G))")
+        size(∇G, 2) == storage[:n_objective]
+    end
     G = adjoint_wrap_objective(G, storage.forward.model)
     # Do sparsity detection if not already done.
     if info_level > 1
