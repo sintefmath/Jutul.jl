@@ -10,17 +10,21 @@ function number_of_faces(g::UnstructuredMesh)
     return length(g.faces.faces_to_nodes)
 end
 
+function number_of_nodes(g::UnstructuredMesh)
+    return length(g.node_points)
+end
+
 function Base.show(io::IO, t::MIME"text/plain", g::UnstructuredMesh)
     nc = number_of_cells(g)
     nf = number_of_faces(g)
     nb = number_of_boundary_faces(g)
-    print(io, "UnstructuredMesh with $nc cells, $nf faces and $nb boundary faces")
+    return print(io, "UnstructuredMesh with $nc cells, $nf faces and $nb boundary faces")
 end
 
 export extract_submesh
 
 function extract_submesh(g, arg...; kwarg...)
-    extract_submesh(UnstructuredMesh(g), arg...; kwarg...)
+    return extract_submesh(UnstructuredMesh(g), arg...; kwarg...)
 end
 
 
@@ -29,14 +33,14 @@ end
 
 Extract a subgrid for a given mesh and a iterable of `cells` to keep.
 """
-function extract_submesh(g::UnstructuredMesh, cells)
+function extract_submesh(g::UnstructuredMesh, cells; kwarg...)
     g = deepcopy(g)
     function add_to_indexmap!(vals, pos, iterable)
         n = length(iterable)
         for i in iterable
             push!(vals, i)
         end
-        push!(pos, pos[end]+n)
+        return push!(pos, pos[end] + n)
     end
 
     nf = number_of_faces(g)
@@ -143,8 +147,8 @@ function extract_submesh(g::UnstructuredMesh, cells)
             push!(boundary_cells_faces, faceix)
             num_bnd += 1
         end
-        push!(new_cells_facepos, new_cells_facepos[end]+num_int)
-        push!(boundary_cells_facepos, boundary_cells_facepos[end]+num_bnd)
+        push!(new_cells_facepos, new_cells_facepos[end] + num_int)
+        push!(boundary_cells_facepos, boundary_cells_facepos[end] + num_bnd)
     end
 
     return UnstructuredMesh(
@@ -158,8 +162,9 @@ function extract_submesh(g::UnstructuredMesh, cells)
         new_boundary_nodespos,
         node_points,
         new_neighbors,
-        new_boundary_cells,
+        new_boundary_cells;
         structure = g.structure,
-        cell_map = cells
+        cell_map = isnothing(g.cell_map) ? cells : g.cell_map[cells],
+        kwarg...
     )
 end

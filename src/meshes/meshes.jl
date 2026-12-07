@@ -93,13 +93,13 @@ function TwoPointFiniteVolumeGeometry(
         half_face_faces, facepos = get_facepos(neighbors, nc)
         half_face_cells = similar(half_face_faces)
         for i in 1:nc
-            for j in facepos[i]:(facepos[i+1]-1)
+            for j in facepos[i]:(facepos[i + 1] - 1)
                 half_face_cells[j] = i
             end
         end
     end
     # Call full constructor
-    TwoPointFiniteVolumeGeometry(
+    return TwoPointFiniteVolumeGeometry(
         neighbors,
         areas,
         volumes,
@@ -163,6 +163,18 @@ function number_of_boundary_faces
 
 end
 
+function faces(G)
+    return 1:number_of_faces(G)
+end
+
+function cells(G)
+    return 1:number_of_cells(G)
+end
+
+function boundary_faces(G)
+    return 1:number_of_boundary_faces(G)
+end
+
 export plot_primitives
 function plot_primitives(mesh, plot_type; kwarg...)
     # By default, no plotting is supported
@@ -177,7 +189,7 @@ function meshscatter_primitives(g; line = false, kwarg...)
             pts[i, 3] *= -1
         end
     end
-    mapper = (Cells = identity, )
+    mapper = (Cells = identity,)
     vol = tp.volumes
     sizes = meshscatter_primitives_inner(pts, vol)
     return (points = pts, mapper = mapper, sizes = sizes, line = line)
@@ -190,11 +202,11 @@ function meshscatter_primitives_inner(pts, vol)
     sizes = similar(pts)
     for i in axes(sizes, 1)
         v = vol[i]
-        # Assume that the grid scaling holds for each cell and solve for the diameter 
+        # Assume that the grid scaling holds for each cell and solve for the diameter
         # in each direction
-        gamma = (v/prod(urng))^(1.0/dim)
+        gamma = (v / prod(urng))^(1.0 / dim)
         for d in 1:dim
-            sizes[i, d] = gamma*urng[d]/2
+            sizes[i, d] = gamma * urng[d] / 2
         end
     end
     return sizes
@@ -212,11 +224,11 @@ function declare_entities(G::JutulMesh)
     nc = number_of_cells(G)
     nbnd = number_of_boundary_faces(G)
     return [
-            (entity = Cells(), count = nc),
-            (entity = Faces(), count = nf),
-            (entity = BoundaryFaces(), count = nbnd),
-            (entity = HalfFaces(), count = 2*nf)
-        ]
+        (entity = Cells(), count = nc),
+        (entity = Faces(), count = nf),
+        (entity = BoundaryFaces(), count = nbnd),
+        (entity = HalfFaces(), count = 2 * nf),
+    ]
 end
 
 function add_default_domain_data!(Ω::DataDomain, m::FiniteVolumeMesh; geometry = missing)
@@ -227,7 +239,7 @@ function add_default_domain_data!(Ω::DataDomain, m::FiniteVolumeMesh; geometry 
         Pair(Faces(), [:neighbors, :areas, :normals, :face_centroids]),
         Pair(Cells(), [:cell_centroids, :volumes]),
         Pair(HalfFaces(), [:half_face_cells, :half_face_faces]),
-        Pair(BoundaryFaces(), [:boundary_areas, :boundary_centroids, :boundary_normals, :boundary_neighbors])
+        Pair(BoundaryFaces(), [:boundary_areas, :boundary_centroids, :boundary_normals, :boundary_neighbors]),
     )
     for (entity, names) in geom_pairs
         if hasentity(Ω, entity)
@@ -236,6 +248,7 @@ function add_default_domain_data!(Ω::DataDomain, m::FiniteVolumeMesh; geometry 
             end
         end
     end
+    return
 end
 
 function tpfv_geometry(G::FiniteVolumeMesh)
@@ -311,8 +324,114 @@ function cellmap_to_posmap(x, num_cells = length(x))
     return (vals, posmap)
 end
 
+function mesh_linesegments(
+        m;
+        cells = nothing,
+        faces = nothing,
+        boundary_faces = nothing,
+        outer = dim(m) == 3 && isnothing(faces) && isnothing(boundary_faces)
+    )
+    if isnothing(cells)
+        cells = 1:number_of_cells(m)
+    end
+    if isnothing(faces)
+        faces = 1:number_of_faces(m)
+    end
+    if isnothing(boundary_faces)
+        boundary_faces = 1:number_of_boundary_faces(m)
+    end
+    if !(m isa UnstructuredMesh || m isa CoarseMesh)
+        m = UnstructuredMesh(m)
+    end
+    nodes = Vector{Tuple{Int, Int}}()
+    for face in faces
+        if m isa UnstructuredMesh
+            l, r = m.faces.neighbors[face]
+        else
+            # CoarseMesh
+            l, r = m.face_neighbors[face]
+        end
+        if l > r
+            r, l = l, r
+        end
+        l_in = l in cells
+        r_in = r in cells
+        a = outer && ((l_in && !r_in) || (r_in && !l_in))
+        b = !outer && (l_in || r_in)
+        if a || b
+            add_mesh_linesegments_for_face!(nodes, m, face, boundary = false)
+        end
+    end
+
+    for bf in boundary_faces
+        if m isa UnstructuredMesh
+            c = m.boundary_faces.neighbors[bf]
+        else
+            # CoarseMesh
+            c = m.boundary_cells[bf]
+        end
+        if c in cells
+            add_mesh_linesegments_for_face!(nodes, m, bf; boundary = true)
+        end
+    end
+    if m isa UnstructuredMesh
+        node_points = m.node_points
+    else
+        node_points = m.parent.node_points
+    end
+    pts = map(x -> (node_points[x[1]], node_points[x[2]]), nodes)
+    return pts
+end
+
+function add_mesh_linesegments_for_face!(nodes, m::UnstructuredMesh, face::Int; boundary::Bool = false)
+    if boundary
+        f2n = m.boundary_faces.faces_to_nodes[face]
+    else
+        f2n = m.faces.faces_to_nodes[face]
+    end
+    prev_node = missing
+    for node in f2n
+        if !ismissing(prev_node)
+            push!(nodes, (prev_node, node))
+        end
+        prev_node = node
+    end
+    push!(nodes, (first(f2n), f2n[end]))
+    return nodes
+end
+
+function add_mesh_linesegments_for_face!(nodes, m::CoarseMesh, face::Int; boundary::Bool = false)
+    if boundary
+        fine_faces = m.coarse_boundary_to_fine[face]
+    else
+        fine_faces = m.coarse_faces_to_fine[face]
+    end
+    # Segments that only appear once are true edges
+    seg_count = Dict{Tuple{Int, Int}, Int}()
+    segments = Tuple{Int, Int}[]
+    for fine_face in fine_faces
+        add_mesh_linesegments_for_face!(segments, m.parent, fine_face, boundary = boundary)
+        for (l, r) in segments
+            # Sort pairs
+            if l > r
+                l, r = r, l
+            end
+            k = (l, r)
+            if !haskey(seg_count, k)
+                seg_count[k] = 0
+            end
+            seg_count[k] += 1
+        end
+        empty!(segments)
+    end
+    for (k, v) in pairs(seg_count)
+        if v == 1
+            push!(nodes, k)
+        end
+    end
+    return nodes
+end
+
 include("RadialMeshes/RadialMeshes.jl")
-
-# Virtual Element Method for linear elasticity
+include("fast_assembly.jl")
 include("vem.jl")
-

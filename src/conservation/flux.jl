@@ -2,6 +2,7 @@ export SPU, TPFA, TwoPointPotentialFlowHardCoded, get_neighborship
 
 abstract type TwoPointDiscretization <: JutulDiscretization end
 
+export gradient, face_average, upwind
 export PotentialFlowDiscretization, TwoPointDiscretization, KGradDiscretization, UpwindDiscretization
 
 abstract type PotentialFlowDiscretization <: JutulDiscretization end
@@ -93,7 +94,7 @@ function PotentialFlow(N::AbstractMatrix, nc = maximum(N); kgrad = nothing, upwi
     return PotentialFlow(kgrad, upwind, hf, ad = ad)
 end
 
-function subdiscretization(disc::PotentialFlow{ad}, subg, mapper::FiniteVolumeGlobalMap) where ad
+function subdiscretization(disc::PotentialFlow{ad}, subg, mapper::FiniteVolumeGlobalMap) where {ad}
     # kgrad
     # upwind
     # half_face_map -> N -> remap N -> half_face_map
@@ -115,7 +116,7 @@ function subdiscretization(disc::PotentialFlow{ad}, subg, mapper::FiniteVolumeGl
     return PotentialFlow(kgrad, upwind, hf, ad = ad)
 end
 
-function local_discretization(eq::ConservationLaw{S, D, FT, N}, i) where {S, D<:PotentialFlow, FT, N}
+function local_discretization(eq::ConservationLaw{S, D, FT, N}, i) where {S, D <: PotentialFlow, FT, N}
     disc = eq.flow_discretization
     face_map = local_half_face_map(disc.half_face_map, i)
     div = (x, F) -> divergence!(x, F, face_map)
@@ -140,7 +141,7 @@ function get_connection(face, cell, N, inc_face_sign)
     return out
 end
 
-function remap_connection(conn::T, self::I, other::I, face::I) where {T, I<:Integer}
+function remap_connection(conn::T, self::I, other::I, face::I) where {T, I <: Integer}
     vals = values(conn)
     i = 1
     for k in keys(conn)
@@ -176,48 +177,52 @@ function TwoPointPotentialFlowHardCoded(N::AbstractMatrix, nc = maximum(N, init 
         get_el = (face, cell) -> get_connection(face, cell, N, true)
         el = get_el(1, 1) # Could be junk, we just need eltype
         conn_data = Vector{typeof(el)}(undef, nhf)
-        @batch for cell = 1:nc
-                @inbounds for fpos = face_pos[cell]:(face_pos[cell+1]-1)
+        function F(cell)
+            return @inbounds for fpos in face_pos[cell]:(face_pos[cell + 1] - 1)
                 conn_data[fpos] = get_el(faces[fpos], cell)
             end
         end
+        threaded_loop_minbatch(F, nc, 1000)
     else
         conn_data = []
-        face_pos = ones(Int64, nc+1)
+        face_pos = ones(Int64, nc + 1)
     end
     return TwoPointPotentialFlowHardCoded{typeof(face_pos), typeof(conn_data)}(true, face_pos, conn_data)
 end
 
-function local_discretization(eq::ConservationLaw{S, D, FT, N}, i) where {S, D<:TwoPointPotentialFlowHardCoded, FT, N}
+function local_discretization(eq::ConservationLaw{S, D, FT, N}, i) where {S, D <: TwoPointPotentialFlowHardCoded, FT, N}
     disc = eq.flow_discretization
     start = disc.conn_pos[i]
-    stop = disc.conn_pos[i+1]-1
+    stop = disc.conn_pos[i + 1] - 1
     return view(disc.conn_data, start:stop)
 end
 
-function update_equation_in_entity!(eq_buf::AbstractVector{T_e}, self_cell, state, state0, eq::ConservationLaw{S, D, FT, N}, model, Δt, ldisc = local_discretization(eq, self_cell)) where {T_e, S, D<:TwoPointPotentialFlowHardCoded, FT<:Jutul.FluxType, N}
+function update_equation_in_entity!(eq_buf::AbstractVector{T_e}, self_cell, state, state0, eq::ConservationLaw{S, D, FT, N}, model, Δt, ldisc = local_discretization(eq, self_cell)) where {T_e, S, D <: TwoPointPotentialFlowHardCoded, FT <: Jutul.FluxType, N}
     # This will be called if a local TPFA code is used with some kind of general
     # AD, e.g. in adjoints.
     # Compute accumulation term
     conserved = conserved_symbol(eq)
     M₀ = state0[conserved]
     M = state[conserved]
-    # Compute ∇⋅V
-    flux(ld) = face_flux(ld.self, ld.other, ld.face, ld.face_sign, eq, state, model, Δt, eq.flow_discretization, Val(T_e))
-    # div_v = zero(T_e)
-    div_v = flux(ldisc[1])
-    for i in 2:length(ldisc)
-        ld = ldisc[i]
-        q_i = flux(ld)
-        div_v += q_i
+    for i in eachindex(eq_buf)
+        @inbounds eq_buf[i] = accumulation_term(M, M₀, Δt, i, self_cell)
     end
-    for i in eachindex(div_v)
-        ∂M∂t = accumulation_term(M, M₀, Δt, i, self_cell)
-        @inbounds eq_buf[i] = ∂M∂t + div_v[i]
+    # Compute ∇⋅V
+    nfaces = length(ldisc)
+    if nfaces > 0
+        flux(ld) = face_flux(ld.self, ld.other, ld.face, ld.face_sign, eq, state, model, Δt, eq.flow_discretization, Val(T_e))
+        div_v = flux(ldisc[1])
+        for i in 2:nfaces
+            ld = ldisc[i]
+            q_i = flux(ld)
+            div_v += q_i
+        end
+        for i in eachindex(div_v)
+            @inbounds eq_buf[i] += div_v[i]
+        end
     end
     return eq_buf
 end
-
 
 number_of_half_faces(tp::TwoPointPotentialFlowHardCoded) = length(tp.conn_data)
 
@@ -255,11 +260,11 @@ function compute_counts_subdisc(face_pos, faces, face_pos_global, conn_data_glob
         c_g = global_cell(c, mapper)
         counter = 0
         # Loop over half-faces for this cell
-        for f_p in face_pos[c]:face_pos[c+1]-1
+        for f_p in face_pos[c]:(face_pos[c + 1] - 1)
             f = faces[f_p]
             f_g = global_face(f, mapper)
             # Loop over the corresponding global half-faces
-            for f_i in face_pos_global[c_g]:face_pos_global[c_g+1]-1
+            for f_i in face_pos_global[c_g]:(face_pos_global[c_g + 1] - 1)
                 conn = conn_data_global[f_i]
                 if conn.face == f_g
                     # verify that this is actually the right global cell!
@@ -274,24 +279,24 @@ function compute_counts_subdisc(face_pos, faces, face_pos_global, conn_data_glob
     return counts
 end
 
-function conn_data_subdisc(face_pos, faces, face_pos_global, next_face_pos, conn_data_global::Vector{T}, mapper, nc) where T
-    conn_data = Vector{T}(undef, next_face_pos[end]-1)
-    touched = BitVector(false for i = 1:length(conn_data))
+function conn_data_subdisc(face_pos, faces, face_pos_global, next_face_pos, conn_data_global::Vector{T}, mapper, nc) where {T}
+    conn_data = Vector{T}(undef, next_face_pos[end] - 1)
+    touched = BitVector(false for i in 1:length(conn_data))
     for local_cell_no in 1:nc
         # Map inner index -> full index
         c = full_cell(local_cell_no, mapper)
         c_g = global_cell(c, mapper)
         counter = 0
         start = face_pos[c]
-        stop = face_pos[c+1]-1
-        hf_offset = next_face_pos[local_cell_no]-1
+        stop = face_pos[c + 1] - 1
+        hf_offset = next_face_pos[local_cell_no] - 1
         # Loop over half-faces for this cell
         for f_p in start:stop
             f = faces[f_p]
             f_g = global_face(f, mapper)
             done = false
             # Loop over the corresponding global half-faces
-            for f_i in face_pos_global[c_g]:face_pos_global[c_g+1]-1
+            for f_i in face_pos_global[c_g]:(face_pos_global[c_g + 1] - 1)
                 conn = conn_data_global[f_i]::T
                 # @info "$f_i" conn.face f_g f
                 if conn.face == f_g
@@ -329,8 +334,85 @@ end
 Two-point potential drop with gravity (generic)
 """
 @inline function two_point_potential_drop(p_self::Real, p_other::Real, gΔz::Real, ρ_self::Real, ρ_other::Real)
-    ρ_avg = 0.5*(ρ_self + ρ_other)
-    return p_self - p_other + gΔz*ρ_avg
+    ρ_avg = 0.5 * (ρ_self + ρ_other)
+    return p_self - p_other + gΔz * ρ_avg
+end
+
+"""
+    gradient(X::AbstractVector, tpfa::TPFA)
+
+Compute the gradient of cell-centered values `X` across a face: `X[right] - X[left]`.
+"""
+@inline function gradient(X::AbstractVector, tpfa::TPFA)
+    return @inbounds X[tpfa.right] - X[tpfa.left]
+end
+
+"""
+    gradient(X::AbstractMatrix, i, tpfa::TPFA)
+
+Compute the gradient of row `i` of cell-centered matrix `X` across a face.
+"""
+@inline function gradient(X::AbstractMatrix, i, tpfa::TPFA)
+    return @inbounds X[i, tpfa.right] - X[i, tpfa.left]
+end
+
+"""
+    gradient(F, tpfa::TPFA)
+
+Compute the gradient using a function handle `F(cell)` across a face.
+"""
+@inline function gradient(F, tpfa::TPFA)
+    return F(tpfa.right) - F(tpfa.left)
+end
+
+"""
+    face_average(F, tpfa)
+
+Compute the arithmetic average of `F(left)` and `F(right)` across a face.
+"""
+@inline function face_average(F, tpfa)
+    l, r = cell_pair(tpfa)
+    return 0.5 * (F(r) + F(l))
+end
+
+"""
+    upwind(upw::SPU, F, q)
+
+Single-point upwinding: evaluate `F(cell)` at the upwind cell.
+"""
+@inline function upwind(upw::SPU, F, q)
+    flag = q < zero(q)
+    if flag
+        up = upw.right
+    else
+        up = upw.left
+    end
+    return F(up)
+end
+
+"""
+    upwind(upw::SPU, X::AbstractArray, q)
+
+Single-point upwinding: index into array `X` at the upwind cell.
+"""
+@inline function upwind(upw::SPU, X::AbstractArray, q)
+    flag = q < zero(q)
+    if flag
+        up = upw.right
+    else
+        up = upw.left
+    end
+    return @inbounds X[up]
+end
+
+"""
+    upwind(upw::SPU, m::AbstractArray{<:SCT.Dual}, q)
+
+Adjoint pattern tracking overload: touches both cells so the sparsity tracker
+sees the full dependency pattern.
+"""
+@inline function upwind(upw::SPU, m::AbstractArray{T}, q) where {T <: SCT.Dual}
+    return m[upw.left] + m[upw.right]
 end
 
 export upw_flux
@@ -344,11 +426,11 @@ function upw_flux(v, l, r)
     return out
 end
 
-function upw_flux(v, l::T, r::T) where {T<:ST.ADval}
+function upw_flux(v, l::T, r::T) where {T <: ST.ADval}
     if v > 0
-        out = l + r*0
+        out = l + r * 0
     else
-        out = r + l*0
+        out = r + l * 0
     end
     return out
 end

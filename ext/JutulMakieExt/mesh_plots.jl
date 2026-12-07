@@ -1,4 +1,5 @@
-function Jutul.plot_mesh_impl(m;
+function Jutul.plot_mesh_impl(
+        m;
         resolution = default_jutul_resolution(),
         z_is_depth = Jutul.mesh_z_is_depth(m),
         kwarg...
@@ -14,7 +15,8 @@ function Jutul.plot_mesh_impl(m;
     return (fig, ax, p)
 end
 
-function Jutul.plot_mesh_impl!(ax, m;
+function Jutul.plot_mesh_impl!(
+        ax, m;
         cells = nothing,
         faces = nothing,
         boundaryfaces = nothing,
@@ -23,6 +25,7 @@ function Jutul.plot_mesh_impl!(ax, m;
         kwarg...
     )
     pts, tri, mapper = triangulate_mesh(m, outer = outer)
+    is_unstructured = physical_representation(m) isa UnstructuredMesh
     has_cell_filter = !isnothing(cells)
     has_face_filter = !isnothing(faces)
     has_bface_filter = !isnothing(boundaryfaces)
@@ -45,6 +48,13 @@ function Jutul.plot_mesh_impl!(ax, m;
             faces = findall(faces)
         end
         if has_face_filter
+            if is_unstructured
+                if faces isa Int
+                    faces = [faces]
+                end
+                faces = deepcopy(faces)
+                faces .+= number_of_boundary_faces(m)
+            end
             for f in faces
                 keep_faces[f] = true
             end
@@ -55,8 +65,10 @@ function Jutul.plot_mesh_impl!(ax, m;
         end
         if has_bface_filter
             nf = number_of_faces(m)
-            boundaryfaces = deepcopy(boundaryfaces)
-            boundaryfaces .+= nf
+            if !is_unstructured
+                boundaryfaces = deepcopy(boundaryfaces)
+                boundaryfaces .+= nf
+            end
             for f in boundaryfaces
                 keep_bf[f] = true
             end
@@ -104,7 +116,8 @@ function remove_unused_points(tri, pts)
     return (tri, pts, unique_pts_ix)
 end
 
-function Jutul.plot_cell_data_impl(m, data;
+function Jutul.plot_cell_data_impl(
+        m, data;
         colorbar = :horizontal,
         resolution = default_jutul_resolution(),
         z_is_depth = Jutul.mesh_z_is_depth(m),
@@ -120,7 +133,7 @@ function Jutul.plot_cell_data_impl(m, data;
     p = Jutul.plot_cell_data!(ax, m, data; kwarg...)
     min_data = minimum(data)
     max_data = maximum(data)
-    if !isnothing(colorbar) && colorbar !=false && min_data != max_data
+    if !isnothing(colorbar) && colorbar != false && min_data != max_data
         # ticks = range(min_data, max_data, 10)
         if colorbar == :horizontal
             Colorbar(fig[2, 1], p, vertical = false)
@@ -179,7 +192,8 @@ function Jutul.plot_cell_data_impl!(ax, m, data::AbstractVecOrMat; cells = nothi
     return mesh!(ax, pts, tri; backlight = 1, color = color, kwarg...)
 end
 
-function Jutul.plot_mesh_edges_impl(m;
+function Jutul.plot_mesh_edges_impl(
+        m;
         resolution = default_jutul_resolution(),
         z_is_depth = Jutul.mesh_z_is_depth(m),
         kwarg...
@@ -191,18 +205,30 @@ function Jutul.plot_mesh_edges_impl(m;
 end
 
 
-function Jutul.plot_mesh_edges_impl!(ax, m;
+function Jutul.plot_mesh_edges_impl!(
+        ax, m;
         transparency = true,
         color = :black,
         cells = nothing,
-        outer = dim(m) == 3,
+        faces = nothing,
+        boundary_faces = nothing,
+        outer = dim(m) == 3 && isnothing(faces) && isnothing(boundary_faces),
         linewidth = 0.3,
-        kwarg...)
+        depth_shift = -0.001,
+        kwarg...
+    )
     m = physical_representation(m)
-    if isnothing(cells)
-        cells = 1:number_of_cells(m)
+    s = Jutul.mesh_linesegments(m, cells = cells, faces = faces, boundary_faces = boundary_faces, outer = outer)
+    if length(s) == 0
+        return missing
     end
-    s = Jutul.mesh_linesegments(m, cells = cells, outer = outer)
-    f = linesegments!(ax, s; linewidth = linewidth, transparency = transparency, color = color, kwarg...)
+    f = linesegments!(
+        ax, s;
+        linewidth = linewidth,
+        transparency = transparency,
+        color = color,
+        depth_shift = depth_shift,
+        kwarg...
+    )
     return f
 end

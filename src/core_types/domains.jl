@@ -12,6 +12,36 @@ usually some kind of mesh or domain that represents a physical domain.
 """
 physical_representation(x) = x
 
+"Immutable entity-count lookup used by backend-adapted domains."
+struct EntityCounter{E, N}
+    entities::E
+    counts::NTuple{N, Int}
+end
+
+function EntityCounter(d::AbstractDict)
+    entities = Tuple(keys(d))
+    counts = Tuple(values(d))
+    return EntityCounter{typeof(entities), length(counts)}(entities, counts)
+end
+
+function Base.getindex(ec::EntityCounter, entity)
+    i = findfirst(==(entity), ec.entities)
+    isnothing(i) && throw(KeyError(entity))
+    return ec.counts[i]
+end
+Base.haskey(ec::EntityCounter, entity) = !isnothing(findfirst(==(entity), ec.entities))
+Base.keys(ec::EntityCounter) = ec.entities
+Base.values(ec::EntityCounter) = ec.counts
+Base.length(ec::EntityCounter) = length(ec.entities)
+Base.pairs(ec::EntityCounter) = zip(ec.entities, ec.counts)
+function Base.iterate(ec::EntityCounter, state = 1)
+    if state > length(ec)
+        return nothing
+    else
+        return ((ec.entities[state] => ec.counts[state]), state + 1)
+    end
+end
+
 export DiscretizedDomain
 struct DiscretizedDomain{G, D, E, M} <: JutulDomain
     representation::G
@@ -30,7 +60,7 @@ physical_representation(x::DiscretizedDomain) = x.representation
 function Base.show(io::IO, d::DiscretizedDomain)
     disc = d.discretizations
     p = physical_representation(d)
-    if isnothing(disc)
+    return if isnothing(disc)
         print(io, "DiscretizedDomain with $p\n")
     else
         print(io, "DiscretizedDomain with $p and discretizations for $(join(keys(d.discretizations), ", "))\n")
@@ -69,6 +99,24 @@ function declare_entities(domain::DataDomain)
 end
 
 """
+    transfer_entities!(disc::DiscretizedDomain, data::DataDomain)
+
+Add any entities present in `data` but missing from `disc` into `disc.entities`.
+Entities already present must have matching counts.
+"""
+function transfer_entities!(disc::DiscretizedDomain, data::DataDomain)
+    for (entity, n) in data.entities
+        if haskey(disc.entities, entity)
+            disc_n = disc.entities[entity]
+            @assert disc_n == n "Entity $entity: DiscretizedDomain has count $disc_n but DataDomain has $n"
+        else
+            disc.entities[entity] = n
+        end
+    end
+    return disc
+end
+
+"""
     physical_representation(x::DataDomain)
 
 Get the underlying physical representation (domain or mesh) that is wrapped.
@@ -83,7 +131,7 @@ function Base.show(io::IO, t::MIME"text/plain", d::DataDomain)
     data = d.data
     k = keys(data)
     n = length(k)
-    if n == 0
+    return if n == 0
         print(io, " with no additional data.\n")
     else
         print(io, " with $n data fields added:\n")
@@ -115,6 +163,9 @@ end
 function triangulate_mesh(d::DataDomain; kwarg...)
     return triangulate_mesh(physical_representation(d); kwarg...)
 end
+
+dim(d::DataDomain) = dim(physical_representation(d))
+mesh_z_is_depth(d::DataDomain) = mesh_z_is_depth(physical_representation(d))
 
 """
     DataDomain(domain::JutulDomain; property1 = p1, property2 = p2, ...)
@@ -208,6 +259,15 @@ function Base.getindex(domain::DataDomain, key::Symbol, entity = nothing)
         @assert e == entity "Expected property $key to be defined for $entity, but was stored as $e"
     end
     return v
+end
+
+function Base.get(domain::DataDomain, key::Symbol, fallback)
+    if haskey(domain.data, key)
+        ret = domain[key]
+    else
+        ret = fallback
+    end
+    return ret
 end
 
 function Base.keys(domain::DataDomain)
