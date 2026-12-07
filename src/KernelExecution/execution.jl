@@ -41,7 +41,23 @@ function replace_values!(old, updated, context::KernelAbstractionsContext)
     return nothing
 end
 
-const gpu_transfer_cache = gensym(:gpu_transfer_cache)
+mutable struct GPUTransferCache
+    owner::Union{Nothing, Task}
+    arrays::Union{Nothing, IdDict{Any, Any}}
+end
+
+const GPU_TRANSFER_CACHE = ScopedValues.ScopedValue{Union{Nothing, GPUTransferCache}}(nothing)
+
+function with_gpu_transfer_cache(f)
+    cache = GPUTransferCache(current_task(), IdDict{Any, Any}())
+    try
+        return ScopedValues.with(f, GPU_TRANSFER_CACHE => cache)
+    finally
+        # Child tasks can inherit the scope and outlive the simulator transfer.
+        cache.arrays = nothing
+        cache.owner = nothing
+    end
+end
 
 # Adapt's structural rules reach this method at the backing arrays, including
 # when the same storage is reached through different views or model fields.
@@ -50,13 +66,14 @@ function Adapt.adapt_storage(
         a::AbstractArray{T}
     ) where {T}
     target_type = ka_storage_eltype(ctx, T)
-    cache = get(task_local_storage(), gpu_transfer_cache, nothing)
-    if cache === nothing
+    cache = GPU_TRANSFER_CACHE[]
+    # Only the transfer task uses the cache, even when a child inherits the scope.
+    if isnothing(cache) || cache.owner !== current_task()
         return adapt_array_storage(ctx.backend, a, target_type)
     end
     # IdDict compares the source by object identity. The backend and target
     # element type distinguish copies needed at different solver precisions.
-    return get!(cache, (a, ctx.backend, target_type)) do
+    return get!(cache.arrays, (a, ctx.backend, target_type)) do
         adapt_array_storage(ctx.backend, a, target_type)
     end
 end
@@ -1145,8 +1162,7 @@ Base.@noinline function transfer_to_backend(
         mixed_cross_terms_on_host::Bool = true
     )
     Base.@nospecialize sim
-    # The cache belongs to this transfer task. Backend tasks can outlive it.
-    return task_local_storage(gpu_transfer_cache, IdDict{Any, Any}()) do
+    return with_gpu_transfer_cache() do
         transfer_simulator_to_backend(sim, ctx, do_copy, group_execution, mixed_cross_terms_on_host)
     end
 end

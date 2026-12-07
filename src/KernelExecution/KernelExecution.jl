@@ -4,6 +4,7 @@ using SparseArrays
 using KernelAbstractions
 import Adapt
 import ForwardDiff
+import ScopedValues
 import StaticArrays
 import StaticArrays: StaticArray
 import OrderedCollections: OrderedDict
