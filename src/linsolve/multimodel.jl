@@ -31,7 +31,8 @@ function prepare_linear_solve!(sys::MultiLinearizedSystem; update = true)
 end
 
 
-function get_schur_blocks!(sys, include_r = true;
+function get_schur_blocks!(
+        sys, include_r = true;
         update = false,
         keep_ix = 1,
         elim_ix = 2:size(sys.subsystems, 1),

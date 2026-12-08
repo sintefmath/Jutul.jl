@@ -20,8 +20,10 @@ mutable struct MultipleRHSCountingPreconditioner{P} <: Jutul.JutulPreconditioner
     updates::Int
 end
 
-function Jutul.update_preconditioner!(p::MultipleRHSCountingPreconditioner, sys::Jutul.JutulLinearSystem,
-        context, model, storage, recorder, executor)
+function Jutul.update_preconditioner!(
+        p::MultipleRHSCountingPreconditioner, sys::Jutul.JutulLinearSystem,
+        context, model, storage, recorder, executor
+    )
     p.updates += 1
     return Jutul.update_preconditioner!(p.inner, sys, context, model, storage, recorder, executor)
 end
@@ -56,8 +58,10 @@ function multiple_rhs_linear_system(; block = false, reduction = :schur_apply)
     d_sys = Jutul.LinearizedBlock(d_matrix, nonzeros(d_matrix), (1, block ? 2 : 1), scalar_layout, a_layout, Val(:assembled))
     counts = MultipleRHSCountingFactor(nothing, 0)
     base = MultiLinearizedSystem([a_sys c_sys; d_sys e_sys], DefaultContext(), scalar_layout; r, dx, reduction)
-    sys = MultiLinearizedSystem{typeof(scalar_layout)}(base.subsystems, base.r, base.dx,
-        base.r_buffer, base.dx_buffer, base.reduction, counts, scalar_layout, base.schur_buffer)
+    sys = MultiLinearizedSystem{typeof(scalar_layout)}(
+        base.subsystems, base.r, base.dx,
+        base.r_buffer, base.dx_buffer, base.reduction, counts, scalar_layout, base.schur_buffer
+    )
     return sys, matrix, counts
 end
 

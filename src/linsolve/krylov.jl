@@ -84,7 +84,8 @@ function linear_solve!(
         rtol_nl = linear_solver_tolerance(krylov, :nonlinear_relative),
         rtol_relaxed = linear_solver_tolerance(krylov, :relaxed_relative)
     )
-    return krylov_linear_solve!(sys, krylov, context, model, storage, dt, recorder, executor, dx, r;
+    return krylov_linear_solve!(
+        sys, krylov, context, model, storage, dt, recorder, executor, dx, r;
         atol = atol,
         rtol = rtol,
         rtol_nl = rtol_nl,
@@ -274,7 +275,7 @@ function krylov_linear_solve!(
         dx[:, idx] .= vec(dx_buffer)
     end
     # TODO stats.
-    return 
+    return
 end
 
 function krylov_scale_system!(sys, krylov::GenericKrylov, dt)
