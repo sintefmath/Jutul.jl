@@ -953,8 +953,7 @@ function evaluate_objective(
             packed.state,
             si[:dt],
             si,
-            packed.forces;
-            kwarg...
+            packed.forces
         )
     end
     return sum(contribution, eachindex(packed_steps))

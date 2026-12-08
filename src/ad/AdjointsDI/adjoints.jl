@@ -179,7 +179,7 @@ function setup_adjoint_storage_generic(
     case = setup_case(X, F, packed_steps, state0, :all)
     G = Jutul.adjoint_wrap_objective(G, case.model)
     if ismissing(n_objective)
-        obj = Jutul.evaluate_objective(G, case.model, packed_steps)
+        obj = Jutul.evaluate_objective(G, case.model, packed_steps, input_data = case.input_data)
         if obj isa AbstractVector
             n_objective = length(obj)
         else
