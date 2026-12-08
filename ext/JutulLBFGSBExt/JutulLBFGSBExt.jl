@@ -17,7 +17,8 @@ function Jutul.DictOptimization.optimize_implementation(
         strict_scale = false,
         kwarg...
     )
-    F = Jutul.DictOptimization.setup_optimization_functions(problem,
+    F = Jutul.DictOptimization.setup_optimization_functions(
+        problem,
         maximize = maximize,
         scale = scale,
         strict_scale = strict_scale

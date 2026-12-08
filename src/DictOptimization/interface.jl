@@ -174,7 +174,8 @@ function optimize!(
             kwarg...
         )
     else
-        F = Jutul.DictOptimization.setup_optimization_functions(problem,
+        F = Jutul.DictOptimization.setup_optimization_functions(
+            problem,
             maximize = maximize,
             scale = scale,
             strict_scale = strict_scale
@@ -232,14 +233,16 @@ function optimize_implementation(problem, ::Val{:lbfgs}; scale = true, strict_sc
     return (x, history)
 end
 
-function optimize_implementation(problem::JutulOptimizationProblem, ::Val{:lbfgsb_qp};
+function optimize_implementation(
+        problem::JutulOptimizationProblem, ::Val{:lbfgsb_qp};
         maximize = false,
         scale = true,
         strict_scale = false,
         kwarg...
     )
     verbose = optimizer_verbose(problem)
-    F = Jutul.DictOptimization.setup_optimization_functions(problem,
+    F = Jutul.DictOptimization.setup_optimization_functions(
+        problem,
         maximize = maximize,
         scale = scale,
         strict_scale = strict_scale
@@ -256,7 +259,8 @@ function optimize_implementation(problem, ::Val{optimizer}; kwarg...) where {opt
     error("Unknown optimizer: $optimizer (available: :lbgs, :lbfgsb_qp, :lbfgsb (requires LBFGSB.jl to be imported))")
 end
 
-function setup_optimization_functions(problem::JutulOptimizationProblem;
+function setup_optimization_functions(
+        problem::JutulOptimizationProblem;
         maximize = false,
         scale = false,
         strict_scale = false
