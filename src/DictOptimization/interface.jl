@@ -147,7 +147,7 @@ function optimize!(
         obj_change_tol = 1.0e-6,
         max_it = 25,
         opt_fun = missing,
-        optimizer = :lbfgs_qp,
+        optimizer = :lbfgsb_qp,
         extra_out = false,
         maximize = false,
         scale = true,
