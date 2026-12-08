@@ -1142,7 +1142,16 @@ function adjoint_transfer_canonical_order(dx, model; to_canonical = true)
     return out
 end
 
-function adjoint_transfer_canonical_order!(λ, dx, model::MultiModel; to_canonical = true)
+function adjoint_transfer_canonical_order!(λ::AbstractMatrix, dx::AbstractMatrix, model; to_canonical = true)
+    for i in axes(λ, 2)
+        λ_i = view(λ, :, i)
+        dx_i = view(dx, :, i)
+        adjoint_transfer_canonical_order!(λ_i, dx_i, model; to_canonical = to_canonical)
+    end
+    return
+end
+
+function adjoint_transfer_canonical_order!(λ::AbstractVector, dx::AbstractVector, model::MultiModel; to_canonical = true)
     offset = 0
     for (k, m) in pairs(model.models)
         ndof = number_of_degrees_of_freedom(m)
@@ -1155,15 +1164,15 @@ function adjoint_transfer_canonical_order!(λ, dx, model::MultiModel; to_canonic
     return
 end
 
-function adjoint_transfer_canonical_order!(λ, dx, model; to_canonical = true)
+function adjoint_transfer_canonical_order!(λ::AbstractVector, dx::AbstractVector, model::JutulModel; to_canonical = true)
     return adjoint_transfer_canonical_order_inner!(λ, dx, model, matrix_layout(model.context), to_canonical)
 end
 
-function adjoint_transfer_canonical_order_inner!(λ, dx, model, ::EquationMajorLayout, to_canonical)
+function adjoint_transfer_canonical_order_inner!(λ::AbstractVector, dx::AbstractVector, model::JutulModel, ::EquationMajorLayout, to_canonical)
     return @. λ = dx
 end
 
-function adjoint_transfer_canonical_order_inner!(λ, dx, model, ::BlockMajorLayout, to_canonical)
+function adjoint_transfer_canonical_order_inner!(λ::AbstractVector, dx::AbstractVector, model::JutulModel, ::BlockMajorLayout, to_canonical)
     bz = 0
     for e in get_primary_variable_ordered_entities(model)
         if bz > 0
