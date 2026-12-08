@@ -70,7 +70,9 @@ function solve_and_differentiate_for_optimization(
         packed_steps = Jutul.AdjointsDI.set_packed_result_dynamic_values!(packed_steps, case)
 
         # Evaluate the objective function
-        f = Jutul.evaluate_objective(objective, case.model, packed_steps)
+        f_eval = Jutul.evaluate_objective(objective, case.model, packed_steps)
+        # Could be vector for LM or other objectives, so reduce to a scalar
+        f = reduce_objective(f_eval)
         # Solve adjoints
         adjoint_failure = false
         adjoint_msg = ""
@@ -496,7 +498,7 @@ function reset_optimization_cache!(adj_cache::Dict)
     adj_cache[:forward_count] = 0
     adj_cache[:backward_count] = 0
     adj_cache[:gradient_norms] = Float64[]
-    adj_cache[:objectives] = Any[]
+    adj_cache[:objectives] = Float64[]
     adj_cache[:solutions] = Any[]
     adj_cache[:previous] = prev = Dict()
     prev[:objective] = missing
