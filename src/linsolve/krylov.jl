@@ -252,21 +252,22 @@ function krylov_linear_solve!(
     dx_buffer = sys.dx_buffer
     nrhs = size(r_matrix, 2)
     out = similar(r_matrix)
+    # The system is the same for every solve, so we bypass the preparation and
+    # preconditioner update for every rhs.
+    prepare_linear_solve!(sys, update = true)
+    prec = krylov.preconditioner
+    update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
     for idx in 1:nrhs
         r_buffer .= view(r_matrix, :, idx)
-        is_first = idx == 1
-        prepare_linear_solve!(sys, update = is_first)
         r_sys = vector_residual(sys)
-        if is_first
-            prec = krylov.preconditioner
-            update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
-        end
         krylov_linear_solve!(
             sys, krylov, context, model, storage, dt, recorder, executor, sys.dx_buffer, r_sys;
             atol = atol,
             rtol = rtol,
             rtol_nl = rtol_nl,
-            rtol_relaxed = rtol_relaxed
+            rtol_relaxed = rtol_relaxed,
+            update_preconditioner = false,
+            prepare_solve = false
         )
         out[:, idx] .= dx_buffer
     end
