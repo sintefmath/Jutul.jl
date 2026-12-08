@@ -88,3 +88,15 @@ solve_adjoint_sensitivities!
 Jutul.solve_numerical_sensitivities
 setup_parameter_optimization
 ```
+
+## Nonlinear least squares
+
+Use `Jutul.LevenbergMarquardt` when the objective is a sum of squared residuals
+and you can supply their Jacobian. All three entry points return the best
+objective, the corresponding parameters, and the iteration history.
+
+```@docs
+Jutul.LevenbergMarquardt.levenberg_marquardt
+Jutul.LevenbergMarquardt.box_lm
+Jutul.LevenbergMarquardt.unit_box_lm
+```

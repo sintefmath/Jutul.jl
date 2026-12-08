@@ -132,6 +132,9 @@ include("LBFGS/LBFGS.jl")
 using .LBFGS
 import .LBFGS: unit_box_bfgs
 
+include("LevenbergMarquardt/LevenbergMarquardt.jl")
+using .LevenbergMarquardt: levenberg_marquardt, box_lm, unit_box_lm
+
 # High level adjoints+optimization
 include("DictOptimization/DictOptimization.jl")
 import Jutul.DictOptimization:
