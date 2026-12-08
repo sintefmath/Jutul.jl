@@ -89,6 +89,10 @@ function levenberg_marquardt(
     all(isfinite, x) && all(lb .<= x .<= ub) || throw(ArgumentError("Initial parameters must be finite and within the bounds"))
 
     residual, jacobian = f(x)
+    do_transpose = size(jacobian, 2) == length(residual) && size(jacobian, 1) != length(residual)
+    if do_transpose
+        jacobian = transpose(jacobian)
+    end
     val = lm_objective(residual, jacobian, n)
     isfinite(val) || throw(ArgumentError("Initial residual and Jacobian must be finite"))
     n_residuals = length(residual)
@@ -155,6 +159,9 @@ function levenberg_marquardt(
             radius = step_norm
         end
         trial_r, trial_J = f(trial)
+        if do_transpose
+            trial_J = transpose(trial_J)
+        end
         n_fun_evals += 1
         n_trials += 1
         trial_val = lm_objective(trial_r, trial_J, n, n_residuals)
