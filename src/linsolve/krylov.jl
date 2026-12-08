@@ -78,7 +78,7 @@ function linear_solve!(
         recorder = ProgressRecorder(),
         executor = default_executor();
         dx = sys.dx_buffer,
-        r = vector_residual(sys),
+        r = missing,
         atol = linear_solver_tolerance(krylov, :absolute),
         rtol = linear_solver_tolerance(krylov, :relative),
         rtol_nl = linear_solver_tolerance(krylov, :nonlinear_relative),
@@ -116,15 +116,24 @@ function krylov_linear_solve!(
         atol = linear_solver_tolerance(krylov, :absolute),
         rtol = linear_solver_tolerance(krylov, :relative),
         rtol_nl = linear_solver_tolerance(krylov, :nonlinear_relative),
-        rtol_relaxed = linear_solver_tolerance(krylov, :relaxed_relative)
+        rtol_relaxed = linear_solver_tolerance(krylov, :relaxed_relative),
+        update_preconditioner = true,
+        prepare_solve = true
     )
     cfg = krylov.config
     prec = krylov.preconditioner
     Ft = eltype(r)
-    sys = krylov_scale_system!(sys, krylov, dt)
-    t_prep = @elapsed @tic "prepare" prepare_linear_solve!(sys)
+    t_prep = @elapsed @tic "prepare" if prepare_solve
+        sys = krylov_scale_system!(sys, krylov, dt)
+        prepare_linear_solve!(sys)
+    end
     op = linear_operator(sys)
-    t_prec = @elapsed @tic "precond" update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
+    t_prec = @elapsed @tic "precond" if update_preconditioner
+        update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
+    end
+    if ismissing(r)
+        r = vector_residual(sys)
+    end
     prec_op = preconditioner(krylov, sys, context, model, storage, recorder)
     v = Int64(cfg.verbose)
     max_it = cfg.max_iterations
@@ -237,6 +246,7 @@ function krylov_linear_solve!(
         rtol_nl = linear_solver_tolerance(krylov, :nonlinear_relative),
         rtol_relaxed = linear_solver_tolerance(krylov, :relaxed_relative)
     )
+    # Vector valued objective / multiple rhs version
     size(dx, 2) == size(r_matrix, 2) || throw(ArgumentError("dx and r must have the same number of columns."))
     r_buffer = sys.r_buffer
     dx_buffer = sys.dx_buffer
@@ -245,6 +255,12 @@ function krylov_linear_solve!(
     for idx in 1:nrhs
         r_buffer .= view(r_matrix, :, idx)
         r_sys = vector_residual(sys)
+        is_first = idx == 1
+        prepare_linear_solve!(sys, update = is_first)
+        if is_first
+            prec = krylov.preconditioner
+            update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
+        end
         krylov_linear_solve!(
             sys, krylov, context, model, storage, dt, recorder, executor, sys.dx_buffer, r_sys;
             atol = atol,
@@ -254,7 +270,7 @@ function krylov_linear_solve!(
         )
         out[:, idx] .= dx_buffer
     end
-
+    # TODO stats.
     return 
 end
 

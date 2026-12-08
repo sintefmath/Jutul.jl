@@ -244,8 +244,9 @@ jacobian(sys) = sys.jac
 residual(sys) = sys.r
 linear_system_context(model, sys) = model.context
 
-function prepare_linear_solve!(sys)
-    # Default is to do nothing.
+function prepare_linear_solve!(sys; update = true)
+    # Default is to do nothing. `update` is a hint to update the Schur
+    # factorization or similar matrix factorization updates if applicable.
 end
 
 function linear_operator(sys::LinearizedSystem; skip_red = false)
