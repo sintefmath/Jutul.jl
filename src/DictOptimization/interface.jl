@@ -147,10 +147,11 @@ function optimize!(
         obj_change_tol = 1.0e-6,
         max_it = 25,
         opt_fun = missing,
-        optimizer = :lbfgs,
+        optimizer = :lbfgs_qp,
         extra_out = false,
         maximize = false,
-        scale = optimizer != :lbfgsb_qp,
+        scale = true,
+        strict_scale = optimizer == :lbfgs,
         kwarg...
     )
     if !ismissing(prm0)
@@ -169,10 +170,15 @@ function optimize!(
             max_it = max_it,
             maximize = maximize,
             scale = scale,
+            strict_scale = strict_scale,
             kwarg...
         )
     else
-        F = Jutul.DictOptimization.setup_optimization_functions(problem, maximize = maximize, scale = scale)
+        F = Jutul.DictOptimization.setup_optimization_functions(problem,
+            maximize = maximize,
+            scale = scale,
+            strict_scale = strict_scale
+        )
         x = opt_fun(F)
         x = F.descale(x)
         solver_history = F.history
@@ -213,7 +219,7 @@ function optimize!(
     return out
 end
 
-function optimize_implementation(problem, ::Val{:lbfgs}; scale = true, kwarg...)
+function optimize_implementation(problem, ::Val{:lbfgs}; scale = true, strict_scale = true, kwarg...)
     if !scale
         error("Standard lbfgs optimization without scaling is not supported.")
     end
@@ -226,9 +232,18 @@ function optimize_implementation(problem, ::Val{:lbfgs}; scale = true, kwarg...)
     return (x, history)
 end
 
-function optimize_implementation(problem::JutulOptimizationProblem, ::Val{:lbfgsb_qp}; maximize = false, scale = false, kwarg...)
+function optimize_implementation(problem::JutulOptimizationProblem, ::Val{:lbfgsb_qp};
+        maximize = false,
+        scale = true,
+        strict_scale = false,
+        kwarg...
+    )
     verbose = optimizer_verbose(problem)
-    F = Jutul.DictOptimization.setup_optimization_functions(problem, maximize = maximize, scale = scale)
+    F = Jutul.DictOptimization.setup_optimization_functions(problem,
+        maximize = maximize,
+        scale = scale,
+        strict_scale = strict_scale
+    )
     _, x, history = Jutul.LBFGS.optimize_bound_constrained(
         F.x0, F.g_both, F.min, F.max;
         print = Int(verbose),
@@ -241,7 +256,11 @@ function optimize_implementation(problem, ::Val{optimizer}; kwarg...) where {opt
     error("Unknown optimizer: $optimizer (available: :lbgs, :lbfgsb_qp, :lbfgsb (requires LBFGSB.jl to be imported))")
 end
 
-function setup_optimization_functions(problem::JutulOptimizationProblem; maximize = false, scale = false)
+function setup_optimization_functions(problem::JutulOptimizationProblem;
+        maximize = false,
+        scale = false,
+        strict_scale = false
+    )
     x0 = problem.x0
     n = length(x0)
     ub = problem.limits.max
@@ -261,7 +280,29 @@ function setup_optimization_functions(problem::JutulOptimizationProblem; maximiz
         end
     end
     # Use local variables to handle caching
-    δ = ub .- lb
+    δ = similar(ub)
+    if strict_scale
+        δ = ub .- lb
+    else
+        offsets = problem.x_setup.offsets
+        num_vars = length(offsets) - 1
+        for varno in 1:num_vars
+            start = offsets[varno]
+            stop = offsets[varno + 1] - 1
+            minval = Inf
+            maxval = -Inf
+            for i in start:stop
+                minval = min(minval, lb[i])
+                maxval = max(maxval, ub[i])
+            end
+            if isfinite(minval) && isfinite(maxval)
+                var_range = maxval - minval
+            else
+                var_range = 1.0
+            end
+            δ[start:stop] .= var_range
+        end
+    end
     function dx_to_du!(g)
         if scale
             for i in eachindex(g, δ)

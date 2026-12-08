@@ -14,9 +14,14 @@ function Jutul.DictOptimization.optimize_implementation(
         maxfun = 4 * max_it,
         maximize = false,
         scale = true,
+        strict_scale = false,
         kwarg...
     )
-    F = Jutul.DictOptimization.setup_optimization_functions(problem, maximize = maximize, scale = scale)
+    F = Jutul.DictOptimization.setup_optimization_functions(problem,
+        maximize = maximize,
+        scale = scale,
+        strict_scale = strict_scale
+    )
     _, x = LBFGSB.lbfgsb(
         F.f, F.g, F.x0;
         lb = F.min,
