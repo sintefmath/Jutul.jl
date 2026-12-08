@@ -286,7 +286,7 @@ function setup_adjoint_storage_base(
     end
     fill!(λ, 0.0)
     rhs = vector_residual(fsim_s.LinearizedSystem)
-    dx = fsim_s.LinearizedSystem.dx_buffer
+    dx = vec(fsim_s.LinearizedSystem.dx_buffer)
     n_var = length(dx)
 
     rhs_transfer_needed = length(rhs) != n_var

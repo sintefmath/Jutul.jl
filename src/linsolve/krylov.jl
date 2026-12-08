@@ -122,7 +122,6 @@ function krylov_linear_solve!(
     )
     cfg = krylov.config
     prec = krylov.preconditioner
-    Ft = eltype(r)
     t_prep = @elapsed @tic "prepare" if prepare_solve
         sys = krylov_scale_system!(sys, krylov, dt)
         prepare_linear_solve!(sys)
@@ -134,6 +133,7 @@ function krylov_linear_solve!(
     if ismissing(r)
         r = vector_residual(sys)
     end
+    Ft = eltype(r)
     prec_op = preconditioner(krylov, sys, context, model, storage, recorder)
     v = Int64(cfg.verbose)
     max_it = cfg.max_iterations
@@ -251,15 +251,17 @@ function krylov_linear_solve!(
     r_buffer = sys.r_buffer
     dx_buffer = sys.dx_buffer
     nrhs = size(r_matrix, 2)
-    out = similar(r_matrix)
-    # The system is the same for every solve, so we bypass the preparation and
-    # preconditioner update for every rhs.
-    prepare_linear_solve!(sys, update = true)
-    prec = krylov.preconditioner
-    update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
     for idx in 1:nrhs
-        r_buffer .= view(r_matrix, :, idx)
+        vec(r_buffer) .= view(r_matrix, :, idx)
+        # Reduce each RHS, but factorize the Schur blocks and update the
+        # preconditioner only once for this linear solve.
+        is_first = idx == 1
+        prepare_linear_solve!(sys, update = is_first)
         r_sys = vector_residual(sys)
+        if is_first
+            prec = krylov.preconditioner
+            update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
+        end
         krylov_linear_solve!(
             sys, krylov, context, model, storage, dt, recorder, executor, sys.dx_buffer, r_sys;
             atol = atol,
@@ -269,7 +271,7 @@ function krylov_linear_solve!(
             update_preconditioner = false,
             prepare_solve = false
         )
-        out[:, idx] .= dx_buffer
+        dx[:, idx] .= vec(dx_buffer)
     end
     # TODO stats.
     return 
