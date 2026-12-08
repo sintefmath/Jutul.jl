@@ -254,9 +254,9 @@ function krylov_linear_solve!(
     out = similar(r_matrix)
     for idx in 1:nrhs
         r_buffer .= view(r_matrix, :, idx)
-        r_sys = vector_residual(sys)
         is_first = idx == 1
         prepare_linear_solve!(sys, update = is_first)
+        r_sys = vector_residual(sys)
         if is_first
             prec = krylov.preconditioner
             update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
