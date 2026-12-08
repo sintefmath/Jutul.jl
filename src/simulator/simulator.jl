@@ -266,13 +266,19 @@ function simulate!(
         recorder_log_step!(rec, step_done, :global)
         if step_done
             lastrep = rep[end]
-            if get(lastrep, :stopnow, false)
+            # A termination criterion is met by the step's last state, which is output. Something else inside the
+            # solver that told us to stop (a hook) discards the step.
+            if get(lastrep, :stopnow, false) && !get(lastrep, :terminated, false)
                 # Something inside the solver told us to stop.
                 subrep[:output_time] = 0.0
                 push!(reports, subrep)
                 stopnow = true
             else
                 @tic "output" store_output!(states, reports, step_no, sim, config, subrep, substates = substates)
+                if get(lastrep, :stopnow, false)
+                    stopnow = true
+                    n_solved = step_no
+                end
             end
         else
             subrep[:output_time] = 0.0
@@ -345,6 +351,7 @@ function solve_timestep!(
             if stop
                 done = true
                 s[:stopnow] = true
+                s[:terminated] = true
                 break
             end
             if 2 > info_level > 1

@@ -98,6 +98,8 @@ end
     c = setup_poisson_test_case_timedep(1.0, 1.0, 1.0, 1.0, 1.0, dim = (2, 2), dt = dt)
     states, r = simulate(c, termination_criterion = stop_after_1, info_level = il)
     @test report_times(r)[end] ≈ 1.0
+    # The step in which the criterion is met is output.
+    @test length(states) == length(r) == 2
     # Test with termination criterion in case
     c = setup_poisson_test_case_timedep(
         1.0, 1.0, 1.0, 1.0, 1.0, dim = (2, 2), dt = dt,
@@ -113,6 +115,7 @@ end
 
     states, r = simulate(c, info_level = il, max_timestep = 0.01)
     @test report_times(r)[end] ≈ 1.0
+    @test length(states) == 1
 
     c = setup_poisson_test_case_timedep(1.0, 1.0, 1.0, 1.0, 1.0, dim = (2, 2), dt = Inf)
     @test_throws "Infinite total time-step requested without a termination criterion" simulate(c, info_level = il, max_timestep = 0.01)
