@@ -54,7 +54,7 @@ function state_gradient_outer!(∂F∂x, obj_eval, model::MultiModel, state; spa
         @. ∂F∂x = 0
     end
     local_view(F::AbstractVector, offset, n) = view(F, (offset + 1):(offset + n))
-    local_view(F::AbstractMatrix, offset, n) = view(F, :, (offset + 1):(offset + n))
+    local_view(F::AbstractMatrix, offset, n) = view(F, (offset + 1):(offset + n), :)
 
     for k in submodels_symbols(model)
         m = model[k]

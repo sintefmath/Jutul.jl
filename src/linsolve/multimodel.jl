@@ -14,9 +14,9 @@ number_of_subsystems(ls::MultiLinearizedSystem) = size(ls.subsystems, 1)
 
 do_schur(sys) = sys.reduction == :schur_apply
 
-function prepare_linear_solve!(sys::MultiLinearizedSystem)
+function prepare_linear_solve!(sys::MultiLinearizedSystem; update = true)
     return if do_schur(sys)
-        _, C, _, E, a, b = get_schur_blocks!(sys, true, update = true)
+        _, C, _, E, a, b = get_schur_blocks!(sys, true, update = update)
         # The following is the in-place version of a -= C*(E\b)
         n = length(E)
         batch_for(1:n) do i
@@ -31,7 +31,13 @@ function prepare_linear_solve!(sys::MultiLinearizedSystem)
 end
 
 
-function get_schur_blocks!(sys, include_r = true; update = false, keep_ix = 1, elim_ix = 2:size(sys.subsystems, 1), factorized = true)
+function get_schur_blocks!(
+        sys, include_r = true;
+        update = false,
+        keep_ix = 1,
+        elim_ix = 2:size(sys.subsystems, 1),
+        factorized = true
+    )
     keep = sys[keep_ix, keep_ix]
     elim = map(i -> sys[i, i], elim_ix)
 

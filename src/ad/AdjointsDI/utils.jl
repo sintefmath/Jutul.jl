@@ -154,7 +154,11 @@ function vectorize_nested!(x, data; setup = missing, active = missing, active_ty
     return (x, setup)
 end
 
-function devectorize_nested(x, setup)
+function devectorize_nested(x::AbstractMatrix, setup)
+    return map(i -> devectorize_nested(view(x, :, i), setup), axes(x, 2))
+end
+
+function devectorize_nested(x::AbstractVector, setup)
     data = Dict()
     return devectorize_nested!(data, x, setup)
 end

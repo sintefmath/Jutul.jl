@@ -185,8 +185,9 @@ function setup_adjoint_storage(
     if parameter_sim !== parameter_host
         # Accumulate the residual contribution on the backend throughout the sweep.
         residual = parameter_sim.storage.LinearizedSystem.r_buffer
-        dims = (n_param,)
-        if !isnothing(n_objective)
+        if isnothing(n_objective)
+            dims = (n_param,)
+        else
             dims = (n_param, n_objective)
         end
         parameter_gradient = similar(residual, dims)
@@ -206,8 +207,9 @@ function setup_adjoint_storage(
         state0_model = storage.objective.model
         state0_map, = variable_mapper(state0_model, :primary)
         n_state0 = number_of_degrees_of_freedom(state0_model)
-        state0_vec = zeros(n_state0)
-        state0_buf = similar(storage.lagrange, n_state0)
+        state0_vec = gradient_vec_or_mat(n_state0, n_objective)
+        T_l = eltype(storage.lagrange)
+        state0_buf = gradient_vec_or_mat(T_l, n_state0, n_objective)
         state0_device = similar(state0_buf)
     else
         state0_map = missing
@@ -284,7 +286,7 @@ function setup_adjoint_storage_base(
     end
     fill!(λ, 0.0)
     rhs = vector_residual(fsim_s.LinearizedSystem)
-    dx = fsim_s.LinearizedSystem.dx_buffer
+    dx = vec(fsim_s.LinearizedSystem.dx_buffer)
     n_var = length(dx)
 
     rhs_transfer_needed = length(rhs) != n_var
@@ -308,6 +310,7 @@ function setup_adjoint_storage_base(
     storage[:rhs] = rhs
     storage[:n_forward] = n_var
     storage[:multiple_rhs] = multiple_rhs
+    storage[:n_objective] = @something n_objective 1
     storage[:rhs_transfer_needed] = rhs_transfer_needed
     storage[:forward_config] = simulator_config(forward_sim, linear_solver = linear_solver, info_level = info_level)
 
@@ -332,6 +335,13 @@ end
 
 function solve_adjoint_sensitivities!(∇G, storage, packed_steps::AdjointPackedResult, G; objective_sparsity_steps = missing, info_level = 0)
     state0 = packed_steps.state0
+    nobj = storage[:n_objective]
+    if storage[:multiple_rhs]
+        ∇G isa AbstractMatrix || error("Expected ∇G to be a matrix for multiple objective rhs, but got $(typeof(∇G)) with size $(size(∇G))")
+        size(∇G, 2) == nobj || error("Expected ∇G to have $(nobj) columns for multiple objective rhs, but got $(size(∇G, 2))")
+    else
+        nobj == 1 || error("Expected ∇G to be a vector for single objective rhs, but got $(typeof(∇G)) with size $(size(∇G))")
+    end
     G = adjoint_wrap_objective(G, storage.forward.model)
     # Do sparsity detection if not already done.
     if info_level > 1
@@ -620,7 +630,6 @@ function update_sensitivities!(∇G, i, G, adjoint_storage, state0, state, state
         recorder_reset!(progress_recorder(s), step = report_step, time = current_time)
     end
     λ = next_lagrange_multiplier!(adjoint_storage, i, G, state0, state, state_next, packed_steps)
-    # λ, t, dt, forces
     @assert all(isfinite, λ) "Non-finite lagrange multiplier found in step $i. Linear solver failure?"
     # ∇ₚG = Σₙ (∂Fₙ / ∂p)ᵀ λₙ
     # Increment gradient
@@ -720,15 +729,15 @@ function next_lagrange_multiplier!(adjoint_storage, i, G, state0, state, state_n
     end
     # We have the right hand side, assemble the Jacobian and solve for the Lagrange multiplier
     lsolve = adjoint_storage.forward_config[:linear_solver]
+    lsys = forward_sim.storage.LinearizedSystem
     dx = adjoint_storage.dx
     if adjoint_storage.multiple_rhs
         lsolve_arg = (dx = dx, r = rhs)
     else
         lsolve_arg = NamedTuple()
-    end
-    lsys = forward_sim.storage.LinearizedSystem
-    if adjoint_storage.rhs_transfer_needed
-        lsys.r_buffer .= rhs
+        if adjoint_storage.rhs_transfer_needed
+            lsys.r_buffer .= rhs
+        end
     end
     @tic "linear solve" lstats = linear_solve!(lsys, lsolve, forward_sim.model, forward_sim.storage; lsolve_arg...)
     adjoint_transfer_canonical_order!(λ, dx, forward_sim.model, to_canonical = true)
@@ -936,11 +945,10 @@ function evaluate_objective(
         G::AbstractSumObjective, model, packed_steps::AdjointPackedResult;
         kwarg...
     )
-    obj = 0.0
-    for i in 1:length(packed_steps)
+    function contribution(i)
         packed = packed_steps[i]
         si = packed.step_info
-        obj += G(
+        return G(
             model,
             packed.state,
             si[:dt],
@@ -948,7 +956,7 @@ function evaluate_objective(
             packed.forces
         )
     end
-    return obj
+    return sum(contribution, eachindex(packed_steps))
 end
 
 function evaluate_objective(G::AbstractGlobalObjective, model, packed_steps::AdjointPackedResult; input_data = missing)
@@ -1035,6 +1043,8 @@ end
 
 gradient_vec_or_mat(n, ::Nothing) = zeros(n)
 gradient_vec_or_mat(n, m) = zeros(n, m)
+gradient_vec_or_mat(T, n, ::Nothing) = zeros(T, n)
+gradient_vec_or_mat(T, n, m) = zeros(T, n, m)
 
 function variable_mapper(
         model::SimulationModel, type = :primary;
@@ -1132,7 +1142,16 @@ function adjoint_transfer_canonical_order(dx, model; to_canonical = true)
     return out
 end
 
-function adjoint_transfer_canonical_order!(λ, dx, model::MultiModel; to_canonical = true)
+function adjoint_transfer_canonical_order!(λ::AbstractMatrix, dx::AbstractMatrix, model; to_canonical = true)
+    for i in axes(λ, 2)
+        λ_i = view(λ, :, i)
+        dx_i = view(dx, :, i)
+        adjoint_transfer_canonical_order!(λ_i, dx_i, model; to_canonical = to_canonical)
+    end
+    return
+end
+
+function adjoint_transfer_canonical_order!(λ::AbstractVector, dx::AbstractVector, model::MultiModel; to_canonical = true)
     offset = 0
     for (k, m) in pairs(model.models)
         ndof = number_of_degrees_of_freedom(m)
@@ -1145,15 +1164,15 @@ function adjoint_transfer_canonical_order!(λ, dx, model::MultiModel; to_canonic
     return
 end
 
-function adjoint_transfer_canonical_order!(λ, dx, model; to_canonical = true)
+function adjoint_transfer_canonical_order!(λ::AbstractVector, dx::AbstractVector, model::JutulModel; to_canonical = true)
     return adjoint_transfer_canonical_order_inner!(λ, dx, model, matrix_layout(model.context), to_canonical)
 end
 
-function adjoint_transfer_canonical_order_inner!(λ, dx, model, ::EquationMajorLayout, to_canonical)
+function adjoint_transfer_canonical_order_inner!(λ::AbstractVector, dx::AbstractVector, model::JutulModel, ::EquationMajorLayout, to_canonical)
     return @. λ = dx
 end
 
-function adjoint_transfer_canonical_order_inner!(λ, dx, model, ::BlockMajorLayout, to_canonical)
+function adjoint_transfer_canonical_order_inner!(λ::AbstractVector, dx::AbstractVector, model::JutulModel, ::BlockMajorLayout, to_canonical)
     bz = 0
     for e in get_primary_variable_ordered_entities(model)
         if bz > 0

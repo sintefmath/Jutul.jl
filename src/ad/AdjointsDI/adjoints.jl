@@ -165,6 +165,7 @@ function setup_adjoint_storage_generic(
         di_sparse = true,
         deps = :case,
         deps_ad = :jutul,
+        n_objective = missing,
         deps_targets = nothing,
         backend = Jutul.default_di_backend(sparse = di_sparse),
         info_level = 0,
@@ -177,6 +178,15 @@ function setup_adjoint_storage_generic(
     )
     case = setup_case(X, F, packed_steps, state0, :all)
     G = Jutul.adjoint_wrap_objective(G, case.model)
+    if ismissing(n_objective)
+        obj = Jutul.evaluate_objective(G, case.model, packed_steps, input_data = case.input_data)
+        if obj isa AbstractVector
+            n_objective = length(obj)
+        else
+            n_objective = nothing
+        end
+    end
+    has_multiple_rhs = !isnothing(n_objective)
     packed_steps = set_packed_result_dynamic_values!(packed_steps, case; packed_forces)
     if ismissing(backend)
         backend = Jutul.default_di_backend(sparse = di_sparse)
@@ -213,7 +223,7 @@ function setup_adjoint_storage_generic(
                 execution_model, mode = :adjoint, rtol = 1.0e-6
             )
         ),
-        n_objective = nothing,
+        n_objective = n_objective,
         info_level = info_level,
         execution_model = execution_model,
         mixed_cross_terms_on_host = mixed_cross_terms_on_host,
@@ -306,10 +316,21 @@ function setup_adjoint_storage_generic(
     storage[:n_static] = length(X)
     storage[:n_dynamic] = length(Y)
     # Buffer used for dynamic gradient storage
-    dG_dyn = similar(Y)
+    prm_idx = 1:N_prm
+    state0_idx = (N_prm + 1):(N_prm + N_state0)
+    if has_multiple_rhs
+        dG_dyn = zeros(eltype(Y), storage[:n_dynamic], n_objective)
+        dbuf_prm = view(dG_dyn, prm_idx, :)
+        dbuf_state0 = view(dG_dyn, state0_idx, :)
+    else
+        dG_dyn = similar(Y)
+        dbuf_prm = view(dG_dyn, prm_idx)
+        dbuf_state0 = view(dG_dyn, state0_idx)
+    end
+    storage[:dynamic_buffer_parameters] = dbuf_prm
+    storage[:dynamic_buffer_state0] = dbuf_state0
     storage[:dynamic_buffer] = dG_dyn
-    storage[:dynamic_buffer_parameters] = view(dG_dyn, 1:N_prm)
-    storage[:dynamic_buffer_state0] = view(dG_dyn, (N_prm + 1):(N_prm + N_state0))
+
     H = AdjointObjectiveHelper(F_dynamic, G, packed_steps)
     storage[:adjoint_objective_helper] = H
     if do_prep && deps_ad == :di
@@ -329,11 +350,18 @@ function setup_adjoint_storage_generic(
         λ = storage.lagrange
         storage[:lagrange_host] = zeros(eltype(λ), length(λ) + 1)
     end
+    function newvector(n)
+        if has_multiple_rhs
+            return zeros(n, n_objective)
+        else
+            return zeros(n)
+        end
+    end
     if use_di
-        storage[:dparam] = zeros(storage[:n_dynamic])
+        storage[:dparam] = newvector(storage[:n_dynamic])
     else
         # state0 is a bit strange
-        storage[:dparam] = zeros(N_prm)
+        storage[:dparam] = newvector(N_prm)
     end
 
     return storage

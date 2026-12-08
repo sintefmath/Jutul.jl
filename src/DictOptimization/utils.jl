@@ -401,3 +401,11 @@ end
 function widen_dict_copy(x)
     return deepcopy(x)
 end
+
+function reduce_objective(x::Number)
+    return x
+end
+
+function reduce_objective(x::AbstractArray)
+    return sum(abs2, x)
+end

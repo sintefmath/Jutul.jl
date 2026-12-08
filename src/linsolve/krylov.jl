@@ -78,19 +78,63 @@ function linear_solve!(
         recorder = ProgressRecorder(),
         executor = default_executor();
         dx = sys.dx_buffer,
-        r = vector_residual(sys),
+        r = missing,
         atol = linear_solver_tolerance(krylov, :absolute),
         rtol = linear_solver_tolerance(krylov, :relative),
         rtol_nl = linear_solver_tolerance(krylov, :nonlinear_relative),
         rtol_relaxed = linear_solver_tolerance(krylov, :relaxed_relative)
     )
+    return krylov_linear_solve!(
+        sys, krylov, context, model, storage, dt, recorder, executor, dx, r;
+        atol = atol,
+        rtol = rtol,
+        rtol_nl = rtol_nl,
+        rtol_relaxed = rtol_relaxed
+    )
+end
+
+function linear_solve!(
+        sys::LSystem,
+        krylov::GenericKrylov,
+        model::JutulModel,
+        arg...;
+        kwarg...
+    )
+    return linear_solve!(sys, krylov, model.context, model, arg...; kwarg...)
+end
+
+function krylov_linear_solve!(
+        sys::LSystem,
+        krylov::GenericKrylov,
+        context::JutulContext,
+        model::JutulModel,
+        storage,
+        dt,
+        recorder,
+        executor,
+        dx,
+        r;
+        atol = linear_solver_tolerance(krylov, :absolute),
+        rtol = linear_solver_tolerance(krylov, :relative),
+        rtol_nl = linear_solver_tolerance(krylov, :nonlinear_relative),
+        rtol_relaxed = linear_solver_tolerance(krylov, :relaxed_relative),
+        update_preconditioner = true,
+        prepare_solve = true
+    )
     cfg = krylov.config
     prec = krylov.preconditioner
-    Ft = eltype(r)
-    sys = krylov_scale_system!(sys, krylov, dt)
-    t_prep = @elapsed @tic "prepare" prepare_linear_solve!(sys)
+    t_prep = @elapsed @tic "prepare" if prepare_solve
+        sys = krylov_scale_system!(sys, krylov, dt)
+        prepare_linear_solve!(sys)
+    end
     op = linear_operator(sys)
-    t_prec = @elapsed @tic "precond" update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
+    t_prec = @elapsed @tic "precond" if update_preconditioner
+        update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
+    end
+    if ismissing(r)
+        r = vector_residual(sys)
+    end
+    Ft = eltype(r)
     prec_op = preconditioner(krylov, sys, context, model, storage, recorder)
     v = Int64(cfg.verbose)
     max_it = cfg.max_iterations
@@ -187,14 +231,51 @@ function linear_solve!(
     return linear_solve_return(solved, n, stats, precond = t_prec_op, precond_count = t_prec_count, prepare = t_prec + t_prep)
 end
 
-function linear_solve!(
+function krylov_linear_solve!(
         sys::LSystem,
         krylov::GenericKrylov,
+        context::JutulContext,
         model::JutulModel,
-        arg...;
-        kwarg...
+        storage,
+        dt,
+        recorder,
+        executor,
+        dx::AbstractMatrix,
+        r_matrix::AbstractMatrix;
+        atol = linear_solver_tolerance(krylov, :absolute),
+        rtol = linear_solver_tolerance(krylov, :relative),
+        rtol_nl = linear_solver_tolerance(krylov, :nonlinear_relative),
+        rtol_relaxed = linear_solver_tolerance(krylov, :relaxed_relative)
     )
-    return linear_solve!(sys, krylov, model.context, model, arg...; kwarg...)
+    # Vector valued objective / multiple rhs version
+    size(dx, 2) == size(r_matrix, 2) || throw(ArgumentError("dx and r must have the same number of columns."))
+    r_buffer = sys.r_buffer
+    dx_buffer = sys.dx_buffer
+    nrhs = size(r_matrix, 2)
+    for idx in 1:nrhs
+        vec(r_buffer) .= view(r_matrix, :, idx)
+        # Reduce each RHS, but factorize the Schur blocks and update the
+        # preconditioner only once for this linear solve.
+        is_first = idx == 1
+        prepare_linear_solve!(sys, update = is_first)
+        r_sys = vector_residual(sys)
+        if is_first
+            prec = krylov.preconditioner
+            update_preconditioner!(prec, sys, context, model, storage, recorder, executor)
+        end
+        krylov_linear_solve!(
+            sys, krylov, context, model, storage, dt, recorder, executor, sys.dx_buffer, r_sys;
+            atol = atol,
+            rtol = rtol,
+            rtol_nl = rtol_nl,
+            rtol_relaxed = rtol_relaxed,
+            update_preconditioner = false,
+            prepare_solve = false
+        )
+        dx[:, idx] .= vec(dx_buffer)
+    end
+    # TODO stats.
+    return
 end
 
 function krylov_scale_system!(sys, krylov::GenericKrylov, dt)
