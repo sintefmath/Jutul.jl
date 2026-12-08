@@ -370,7 +370,7 @@ function setup_optimization_functions(
     prev_val = NaN
     prev_grad = missing
     history = Float64[]
-    function F(x, dFdx = missing)
+    function F(x, dFdx = missing; extra_out = false)
         # Whenever this function is called, we also compute the gradient. We
         # then leave it around for fetching next time if needed by hashing. A
         # potential improvement would be to avoid computing the gradient if not
@@ -400,7 +400,11 @@ function setup_optimization_functions(
         if !ismissing(dFdx)
             dFdx .= prev_grad
         end
-        return obj
+        if extra_out
+            ret = (obj, copy(g))
+        else
+            ret = obj
+        end
     end
     # Evaluate objective
     function f!(x)
@@ -412,9 +416,7 @@ function setup_optimization_functions(
         return dFdx
     end
     function g_both!(x)
-        dFdx = similar(x)
-        obj = F(x, dFdx)
-        return (obj, dFdx)
+        return F(x, extra_out = true)
     end
     if scale
         lb_scaled = zeros(n)
