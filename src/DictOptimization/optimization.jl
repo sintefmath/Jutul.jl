@@ -209,7 +209,12 @@ function store_solution_history!(adj_cache, f, g, prm, x, x_setup, result, solut
         if ismissing(g)
             dg = NaN
         else
-            dg = sqrt(sum(abs2, g))
+            if g isa AbstractMatrix
+                # d/dx sum x^2 = 2 sum x
+                dg = sqrt(sum(abs2, 2*sum(g, dims = 2)))
+            else
+                dg = sqrt(sum(abs2, g))
+            end
         end
         adj_cache[:forward_count] += 1
         adj_cache[:previous][:objective] = f
