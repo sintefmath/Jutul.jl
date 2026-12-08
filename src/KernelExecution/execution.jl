@@ -41,24 +41,55 @@ function replace_values!(old, updated, context::KernelAbstractionsContext)
     return nothing
 end
 
-# Adapt uses the context as the adaptation target. Backend packages define how
-# their own backend converts an Array, while Jutul supplies the structural rules.
+mutable struct GPUTransferCache
+    owner::Union{Nothing, Task}
+    arrays::Union{Nothing, IdDict{Any, Any}}
+end
+
+const GPU_TRANSFER_CACHE = ScopedValues.ScopedValue{Union{Nothing, GPUTransferCache}}(nothing)
+
+function with_gpu_transfer_cache(f)
+    cache = GPUTransferCache(current_task(), IdDict{Any, Any}())
+    try
+        return ScopedValues.with(f, GPU_TRANSFER_CACHE => cache)
+    finally
+        # Child tasks can inherit the scope and outlive the simulator transfer.
+        cache.arrays = nothing
+        cache.owner = nothing
+    end
+end
+
+# Adapt's structural rules reach this method at the backing arrays, including
+# when the same storage is reached through different views or model fields.
 function Adapt.adapt_storage(
         ctx::KernelAbstractionsContext,
         a::AbstractArray{T}
     ) where {T}
+    target_type = ka_storage_eltype(ctx, T)
+    cache = GPU_TRANSFER_CACHE[]
+    # Only the transfer task uses the cache, even when a child inherits the scope.
+    if isnothing(cache) || cache.owner !== current_task()
+        return adapt_array_storage(ctx.backend, a, target_type)
+    end
+    # IdDict compares the source by object identity. The backend and target
+    # element type distinguish copies needed at different solver precisions.
+    return get!(cache.arrays, (a, ctx.backend, target_type)) do
+        adapt_array_storage(ctx.backend, a, target_type)
+    end
+end
+
+function adapt_array_storage(backend, a::AbstractArray{T}, ::Type{S}) where {T, S}
     # Device arrays cannot safely own elements with references to host-managed
     # storage. Keep such arrays on the host; AssembleOnDevice submodels use
     # them only during host evaluation and transfer their numeric products.
-    target_type = ka_storage_eltype(ctx, T)
-    if target_type === T
+    if S === T
         converted = a
     else
-        converted = similar(a, target_type)
-        map!(value -> convert(target_type, value), converted, a)
+        converted = similar(a, S)
+        map!(value -> convert(S, value), converted, a)
     end
-    if isbitstype(target_type)
-        return Adapt.adapt(ctx.backend, converted)
+    if isbitstype(S)
+        return Adapt.adapt(backend, converted)
     else
         return converted
     end
@@ -302,7 +333,7 @@ function Adapt.adapt_structure(ctx::KernelAbstractionsContext, A::StaticSparsity
     )
 end
 
-function Adapt.adapt_structure(ctx::KernelAbstractionsContext, lsys::LinearizedSystem)
+function adapt_linearized_jacobian(ctx, lsys::LinearizedSystem)
     if !(lsys.jac isa StaticSparsityMatrixCSR)
         throw(
             ArgumentError(
@@ -311,6 +342,21 @@ function Adapt.adapt_structure(ctx::KernelAbstractionsContext, lsys::LinearizedS
         )
     end
     jac = Adapt.adapt(ctx, lsys.jac)
+    nz = nonzeros(jac)
+    original_buffer = lsys.jac_buffer
+    buffer_eltype = ka_storage_eltype(ctx, eltype(original_buffer))
+    if buffer_eltype == eltype(nz)
+        jac_buffer = size(original_buffer) == size(nz) ? nz : reshape(nz, size(original_buffer))
+    else
+        buffer = reinterpret(reshape, buffer_eltype, nz)
+        # Keep CPU block storage linear for all assembly paths.
+        jac_buffer = Jutul.jacobian_fill_buffer(reshape(buffer, size(original_buffer)))
+    end
+    return jac, jac_buffer
+end
+
+function Adapt.adapt_structure(ctx::KernelAbstractionsContext, lsys::LinearizedSystem)
+    jac, jac_buffer = adapt_linearized_jacobian(ctx, lsys)
     r_buffer = Adapt.adapt(ctx, lsys.r_buffer)
     dx_buffer = Adapt.adapt(ctx, lsys.dx_buffer)
     if lsys.r === lsys.r_buffer
@@ -323,23 +369,6 @@ function Adapt.adapt_structure(ctx::KernelAbstractionsContext, lsys::LinearizedS
     else
         dx = Adapt.adapt(ctx, lsys.dx)
     end
-    function backend_jacobian_buffer()
-        nz = nonzeros(jac)
-        original_buffer = lsys.jac_buffer
-        buffer_eltype = ka_storage_eltype(ctx, eltype(original_buffer))
-        if buffer_eltype == eltype(nz)
-            if size(original_buffer) == size(nz)
-                return nz
-            else
-                return reshape(nz, size(original_buffer))
-            end
-        end
-        buffer = reinterpret(reshape, buffer_eltype, nz)
-        # Keep CPU block storage linear for every assembly path, including
-        # cached fluxes, generic equations and cross terms.
-        return Jutul.jacobian_fill_buffer(reshape(buffer, size(original_buffer)))
-    end
-    jac_buffer = backend_jacobian_buffer()
     return LinearizedSystem(jac, r, dx, jac_buffer, r_buffer, dx_buffer, lsys.matrix_layout)
 end
 
@@ -395,9 +424,7 @@ function Adapt.adapt_structure(ctx::KernelAbstractionsContext, lsys::MultiLinear
             dx_i_buffer = reshape(view(vec(dx_buffer), dx_range), size(old.dx_buffer))
             r_i = backend_vector_alias(old.r, old.r_buffer, r_i_buffer)
             dx_i = backend_vector_alias(old.dx, old.dx_buffer, dx_i_buffer)
-            adapted_old = Adapt.adapt(ctx, old)
-            jac = adapted_old.jac
-            jac_buffer = adapted_old.jac_buffer
+            jac, jac_buffer = adapt_linearized_jacobian(ctx, old)
             subsystems[row, col] = LinearizedSystem(
                 jac, r_i, dx_i, jac_buffer, r_i_buffer, dx_i_buffer,
                 old.matrix_layout
@@ -1134,6 +1161,13 @@ Base.@noinline function transfer_to_backend(
         group_execution = missing,
         mixed_cross_terms_on_host::Bool = true
     )
+    Base.@nospecialize sim
+    return with_gpu_transfer_cache() do
+        transfer_simulator_to_backend(sim, ctx, do_copy, group_execution, mixed_cross_terms_on_host)
+    end
+end
+
+function transfer_simulator_to_backend(sim, ctx, do_copy, group_execution, mixed_cross_terms_on_host)
     Base.@nospecialize sim
     if !ismissing(group_execution)
         sim = set_transfer_group_execution(sim, group_execution)

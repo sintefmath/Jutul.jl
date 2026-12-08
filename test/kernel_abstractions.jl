@@ -102,6 +102,40 @@ end
     @test typeof(bilinear(0.5f0, 0.5f0)) === Float32
 end
 
+@testset "Simulator transfer cache lifetime" begin
+    KE = Jutul.KernelExecution
+    ctx = KernelAbstractionsContext(CPU(); float_type = Float32)
+    for fail in (false, true)
+        references = Ref{Tuple{WeakRef, WeakRef, Task}}()
+        function transfer()
+            source = [1.0, 2.0]
+            adapted = Adapt.adapt(ctx, source)
+            @test Adapt.adapt(ctx, source) === adapted
+            @test parent(Adapt.adapt(ctx, view(source, 1:1))) === adapted
+            child = Task(() -> KE.GPU_TRANSFER_CACHE[])
+            references[] = (WeakRef(source), WeakRef(adapted), child)
+            fail && error("transfer failed")
+            return nothing
+        end
+        if fail
+            @test_throws ErrorException KE.with_gpu_transfer_cache(transfer)
+        else
+            KE.with_gpu_transfer_cache(transfer)
+        end
+        @test isnothing(KE.GPU_TRANSFER_CACHE[])
+        source, adapted, child = references[]
+        GC.@preserve child begin
+            GC.gc(true)
+            @test isnothing(source.value)
+            @test isnothing(adapted.value)
+            schedule(child)
+            expired = fetch(child)
+            @test isnothing(expired.arrays)
+            @test isnothing(expired.owner)
+        end
+    end
+end
+
 const mixed_cross_term_prepare_count = Ref(0)
 
 mutable struct SynchronizationCountingContext <: Jutul.JutulContext
