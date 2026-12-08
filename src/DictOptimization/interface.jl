@@ -147,13 +147,20 @@ function optimize!(
         obj_change_tol = 1.0e-6,
         max_it = 25,
         opt_fun = missing,
-        optimizer = :lbfgsb_qp,
+        optimizer = missing,
+        least_squares = false,
         extra_out = false,
         maximize = false,
         scale = true,
-        strict_scale = optimizer == :lbfgs,
+        strict_scale = false,
         kwarg...
     )
+    if least_squares
+        default_optimizer = :gn
+    else
+        default_optimizer = :lbfgsb_qp
+    end
+    optimizer = coalesce(optimizer, default_optimizer)
     if !ismissing(prm0)
         x0, = optimization_setup(problem, prm0)
         @. problem.x0 = x0
