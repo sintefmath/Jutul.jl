@@ -356,21 +356,29 @@ function setup_optimization_functions(problem::JutulOptimizationProblem; maximiz
 end
 
 """
-    parameters_gradient(dopt::DictParameters, objective, setup_fn = dopt.setup_function)
-    f, dfdx = parameters_gradient(dopt, objective)
+    gdict = parameters_gradient(dopt::DictParameters, objective, setup_fn = dopt.setup_function)
+    f, dfdx = parameters_gradient(dopt, objective; raw_output = true)
 
 Compute the gradient of the objective function with respect to the parameters
 defined in the `DictParameters` object. This function will return the gradient
 as a dictionary with the same structure as the input parameters, where each
 entry is a vector of gradients for each parameter. Only gradients with respect
-to free parameters will be computed.
+to free parameters will be computed. If the gradient is vector valued, the
+output will be a vector of such dicts for each component of the objective.
+Setting `raw_output` to `true` will return the objective value and the gradient
+directly as a vector instead of a dict.
 
 Setting the `output_cache` argument to `true` will also return a `cache` object
 that can be passed to subsequent calls as `cache` to reuse setup and memory:
 ```julia
-f, dfdx, cache = parameters_gradient(dopt, objective)
+gdict, cache = parameters_gradient(dopt, objective, output_cache = true)
 # ... Mutate parameters in dopt ...
-f, dfdx = parameters_gradient(dopt, objective, cache = cache)
+gdict = parameters_gradient(dopt, objective, cache = cache)
+
+f, dfdx, cache = parameters_gradient(dopt, objective, output_cache = true, raw_output = true)
+# ... Mutate parameters in dopt ...
+f, dfdx = parameters_gradient(dopt, objective, cache = cache, raw_output = true)
+
 ```
 """
 function parameters_gradient(
