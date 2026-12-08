@@ -328,7 +328,7 @@ function setup_optimization_functions(
             δ[start:stop] .= var_range
         end
     end
-    function dx_to_du!(g)
+    function dx_to_du!(g::AbstractVector)
         if scale
             for i in eachindex(g, δ)
                 g[i] = g[i] * δ[i]
@@ -337,7 +337,18 @@ function setup_optimization_functions(
         return g
     end
 
-    function x_to_u(x)
+    function dx_to_du!(g::AbstractMatrix)
+        if scale
+            for i in eachindex(δ)
+                for j in axes(g, 2)
+                    g[i, j] = g[i, j] * δ[i]
+                end
+            end
+        end
+        return g
+    end
+
+    function x_to_u(x::AbstractVector)
         if scale
             u = (x - lb) ./ δ
         else
@@ -357,7 +368,7 @@ function setup_optimization_functions(
 
     prev_hash = NaN
     prev_val = NaN
-    prev_grad = similar(ub)
+    prev_grad = missing
     history = Float64[]
     function F(x, dFdx = missing)
         # Whenever this function is called, we also compute the gradient. We
@@ -378,9 +389,13 @@ function setup_optimization_functions(
                 @. g = -g
             end
             prev_val = obj = f
-            prev_grad .= g
+            if ismissing(prev_grad)
+                prev_grad = copy(g)
+            else
+                prev_grad .= g
+            end
             prev_hash = hash_x
-            push!(history, obj)
+            push!(history, reduce_objective(obj))
         end
         if !ismissing(dFdx)
             dFdx .= prev_grad

@@ -70,9 +70,7 @@ function solve_and_differentiate_for_optimization(
         packed_steps = Jutul.AdjointsDI.set_packed_result_dynamic_values!(packed_steps, case)
 
         # Evaluate the objective function
-        f_eval = Jutul.evaluate_objective(objective, case.model, packed_steps)
-        # Could be vector for LM or other objectives, so reduce to a scalar
-        f = reduce_objective(f_eval)
+        f = Jutul.evaluate_objective(objective, case.model, packed_steps)
         # Solve adjoints
         adjoint_failure = false
         adjoint_msg = ""
@@ -168,6 +166,7 @@ function solve_and_differentiate_for_optimization(
     else
         if dopt.verbose
             num_f = adj_cache[:forward_count]
+            f_r = reduce_objective(f)
             fmt = x -> @sprintf("%2.5e", x)
             fmt_ratio = x -> @sprintf("%1.3e", x)
             if gradient
@@ -179,10 +178,10 @@ function solve_and_differentiate_for_optimization(
                 ratio_str = ""
             else
                 f0 = objectives[1]
-                ratio_str = " (f/f0=$(fmt_ratio(f / f0)))"
+                ratio_str = " (f_r/f0=$(fmt_ratio(f_r / f0)))"
             end
             println("")
-            jutul_message("Optimization", "Objective #$num_f: $(fmt(f))$ratio_str$gstr", color = :green)
+            jutul_message("Optimization", "Objective #$num_f: $(fmt(f_r))$ratio_str$gstr", color = :green)
         end
         if use_gradient_numeric_scaling || use_gradient_norm_scaling
             if use_gradient_norm_scaling
@@ -202,6 +201,8 @@ function solve_and_differentiate_for_optimization(
 end
 
 function store_solution_history!(adj_cache, f, g, prm, x, x_setup, result, solution_history, solve_failure::Bool, output_path)
+    # Could be vector for LM or other objectives, so reduce to a scalar
+    f = reduce_objective(f)
     if solve_failure
         f = dg = NaN
     else
