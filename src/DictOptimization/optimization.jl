@@ -496,7 +496,7 @@ function reset_optimization_cache!(adj_cache::Dict)
     adj_cache[:forward_count] = 0
     adj_cache[:backward_count] = 0
     adj_cache[:gradient_norms] = Float64[]
-    adj_cache[:objectives] = Float64[]
+    adj_cache[:objectives] = Any[]
     adj_cache[:solutions] = Any[]
     adj_cache[:previous] = prev = Dict()
     prev[:objective] = missing
