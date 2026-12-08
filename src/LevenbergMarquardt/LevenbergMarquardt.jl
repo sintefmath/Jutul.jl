@@ -30,6 +30,7 @@ or a smaller trust region.
 - `update_tol = 1e-6`: Absolute Euclidean norm tolerance for an accepted step.
 - `obj_tol = 1e-5`, `obj_rel_tol = 0.0`: Absolute objective tolerance and tolerance relative to the initial objective.
 - `obj_change_tol_rel = -Inf`: Relative objective change tolerance between accepted iterates.
+- `obj_change_tol = -Inf`: Absolute objective change between accepted iterates.
 - `max_it = 20`, `max_fun_evals = 1 + 2max_it`: Limits on accepted steps and callback evaluations, respectively.
 - `time_limit = Inf`: Time limit in seconds, checked between callback evaluations.
 - `print = 1`: Use `0` to silence iteration output.
@@ -59,6 +60,7 @@ function levenberg_marquardt(
         obj_tol = 1.0e-5,
         obj_rel_tol = 0.0,
         obj_change_tol_rel = -Inf,
+        obj_change_tol = -Inf,
         max_it::Integer = 20,
         max_fun_evals::Integer = 1 + 2max_it,
         time_limit = Inf,
@@ -172,6 +174,9 @@ function levenberg_marquardt(
             print > 0 && print_lm_iteration(history)
             if step_norm <= update_tol
                 status = :update_tol
+                break
+            elseif change <= obj_change_tol
+                status = :obj_change_tol
                 break
             elseif change <= obj_change_tol_rel * val
                 status = :obj_change_tol_rel

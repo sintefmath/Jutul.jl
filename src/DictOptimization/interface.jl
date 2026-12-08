@@ -156,7 +156,7 @@ function optimize!(
         kwarg...
     )
     if least_squares
-        default_optimizer = :gn
+        default_optimizer = :box_lm
     else
         default_optimizer = :lbfgsb_qp
     end
@@ -241,12 +241,12 @@ function optimize_implementation(problem, ::Val{:lbfgs}; scale = true, strict_sc
 end
 
 function optimize_implementation(
-        problem::JutulOptimizationProblem, ::Val{:lbfgsb_qp};
+        problem::JutulOptimizationProblem, ::Val{optimizer};
         maximize = false,
         scale = true,
         strict_scale = false,
         kwarg...
-    )
+    ) where {optimizer}
     verbose = optimizer_verbose(problem)
     F = Jutul.DictOptimization.setup_optimization_functions(
         problem,
@@ -254,16 +254,30 @@ function optimize_implementation(
         scale = scale,
         strict_scale = strict_scale
     )
-    _, x, history = Jutul.LBFGS.optimize_bound_constrained(
+    optimizer isa Symbol || error("Optimizer must be a symbol, was $optimizer ($(typeof(optimizer)))")
+    if optimizer == :lbfgsb_qp
+        opt_fn = Jutul.LBFGS.optimize_bound_constrained
+    elseif optimizer == :lm || optimizer == :levenberg_marquardt
+        opt_fn = Jutul.LevenbergMarquardt.levenberg_marquardt
+    elseif optimizer == :box_lm
+        opt_fn = Jutul.LevenbergMarquardt.box_lm
+    elseif optimizer == :unit_box_lm
+        opt_fn = Jutul.LevenbergMarquardt.unit_box_lm
+        strict_scale = true
+    else
+        error("""
+        Unknown optimizer: $optimizer. Available options:\n
+        Quasi-Newton -> :lbfgs, :lbfgsb_qp, :lbfgsb (requires LBFGSB.jl to be imported))
+        Gauss-Newton -> :levenberg_marquardt (or alias :lm), :box_lm, :unit_box_lm
+        """)
+    end
+
+    _, x, history = opt_fn(
         F.x0, F.g_both, F.min, F.max;
         print = Int(verbose),
         kwarg...
     )
     return (F.descale(x), history)
-end
-
-function optimize_implementation(problem, ::Val{optimizer}; kwarg...) where {optimizer}
-    error("Unknown optimizer: $optimizer (available: :lbgs, :lbfgsb_qp, :lbfgsb (requires LBFGSB.jl to be imported))")
 end
 
 function setup_optimization_functions(
