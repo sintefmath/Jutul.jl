@@ -131,7 +131,8 @@ end
         ax = zero(eltype(residual))
         @inbounds for k in rp[i]:(rp[i + 1] - 1)
             j = cv[k]
-            ax += av[k] * d[j] * b[j]
+            # Use the same correction that is stored in x.
+            ax += av[k] * convert(eltype(x), d[j] * b[j])
         end
         @inbounds begin
             x[i] = d[i] * b[i]
@@ -142,26 +143,33 @@ end
 
 @kernel function spai0_subgroup_kernel!(
         x, residual, @Const(src), @Const(b), @Const(d),
-        @Const(rp), @Const(cv), @Const(av), n,
+        @Const(rp), @Const(cv), @Const(av), n::I,
         ::Val{Lanes}, ::Val{Stage}
-    ) where {Lanes, Stage}
-    index = Int32(@index(Global, Linear)) - Int32(1)
-    row, lane = divrem(index, Int32(Lanes))
-    row += Int32(1)
+    ) where {I, Lanes, Stage}
+    index = (@index(Global, Linear)) % I - one(I)
+    stride = I(Lanes)
+    # Lanes is a power of two, so the low bits are the lane within the row.
+    row = (index >>> trailing_zeros(Lanes)) + one(I)
+    lane = index & (stride - one(I))
     product = zero(eltype(b))
     @inbounds if row <= n
-        for k in (rp[row] + lane):Int32(Lanes):(rp[row + 1] - Int32(1))
+        k = I(rp[row]) + lane
+        stop = I(rp[row + one(I)])
+        while k < stop
             col = cv[k]
             if Stage === :zero
-                product = muladd(av[k] * d[col], b[col], product)
+                product = muladd(av[k], d[col] * b[col], product)
             else
                 product = muladd(av[k], src[col], product)
             end
+            k += stride
         end
     end
     # Including the padded rows keeps every lane active for the shuffles.
-    for bit in (trailing_zeros(Lanes) - 1):-1:0
-        product += KernelAbstractions.KI.shfl_xor(product, Int32(1) << bit)
+    offset = Lanes ÷ 2
+    while offset > 0
+        product += KernelAbstractions.KI.shfl_xor(product, offset)
+        offset >>= 1
     end
     @inbounds if iszero(lane) && row <= n
         r = b[row] - product
@@ -176,51 +184,59 @@ end
     end
 end
 
-spai0_sweep_lanes(A) = 0
+spai0_sweep(A) = nothing
 
-function spai0_sweep_lanes(A::StaticSparsityMatrixCSR{T, Int32}) where {T <: Union{Float32, Float64}}
+function spai0_sweep(A::StaticSparsityMatrixCSR{T}) where {T <: Union{Float32, Float64}}
     backend = matrix_backend(A)
-    backend isa KernelAbstractions.CPU && return 0
+    backend isa KernelAbstractions.CPU && return nothing
     KI = KernelAbstractions.KI
-    KI.supports_linear_subgroups(backend) && KI.supports_shuffle(backend, T) || return 0
+    KI.supports_linear_subgroups(backend) && KI.supports_shuffle(backend, T) || return nothing
     subgroup_size = KI.sub_group_size(backend)
-    ispow2(subgroup_size) && subgroup_size <= 128 || return 0
-    min(KI.max_work_group_size(backend), first(KI.max_work_group_dims(backend))) >= 128 || return 0
+    subgroup_size > 1 && ispow2(subgroup_size) || return nothing
+    workgroup_limit = min(
+        128, matrix_kernel_block_size(A),
+        KI.max_work_group_size(backend), first(KI.max_work_group_dims(backend))
+    )
     n, entries = matrix_nrows(A), matrix_nonzeros(A)
-    # Short rows use one lane. Smaller, denser levels benefit from more
-    # lanes per row to expose parallelism with fewer rows in flight.
-    lanes = if entries <= 512 || entries <= 9n
+    (n > 0 && workgroup_limit > 0) || return nothing
+    # The SPE10 pressure hierarchy favors fewer lanes per row on large levels
+    # with plenty of rows in flight. Short rows avoid the shuffle altogether.
+    split_zero = entries >= 1_000_000
+    lanes = if entries <= 512 || cld(entries, n) <= 9
         1
     elseif entries >= 3_000_000
         4
-    elseif entries >= 1_000_000
+    elseif split_zero
         8
     elseif entries >= 20_000
         16
     else
         8
     end
-    lanes = min(lanes, subgroup_size)
-    n <= (typemax(Int32) - 128) ÷ lanes && entries <= typemax(Int32) - lanes || return 0
-    rows_per_group = lanes == 1 ? 32 : 128 ÷ lanes
-    cld(n, rows_per_group) <= first(KI.max_num_groups(backend)) || return 0
-    return lanes
+    lanes = min(lanes, subgroup_size, prevpow(2, workgroup_limit))
+    workgroup = if lanes == 1
+        min(subgroup_size, workgroup_limit)
+    else
+        workgroup_limit - rem(workgroup_limit, lanes)
+    end
+    groups = cld(n, workgroup ÷ lanes)
+    groups <= min(first(KI.max_num_groups(backend)), typemax(Int) ÷ workgroup) || return nothing
+    entries <= typemax(Int) - lanes || return nothing
+    return SPAI0Sweep(lanes, workgroup, lanes > 1 && split_zero)
 end
 
-spai0_sweep_lanes(state, A, ::Type{T}) where {T} = 0
-
-function spai0_sweep_lanes(state, A::StaticSparsityMatrixCSR{T, Int32}, ::Type{T}) where {T}
-    return state.sweep_lanes
-end
-
-function spai0_subgroup_sweep!(x, residual, src, b, d, A, ::Val{Lanes}, stage) where {Lanes}
-    workgroup = 128
+function spai0_subgroup_sweep!(x, residual, src, b, d, A, workgroup, ::Val{Lanes}, stage) where {Lanes}
     n = matrix_nrows(A)
     ndrange = cld(n, workgroup ÷ Lanes) * workgroup
+    # Keep CSR arithmetic in the stored index type when it can also represent
+    # the padded launch and the largest lane-strided pointer increment.
+    I = eltype(A.rowptr)
+    last_index = max(ndrange, matrix_nonzeros(A) + Lanes)
+    kernel_n = last_index <= typemax(I) ? I(n) : n
     kernel! = spai0_subgroup_kernel!(matrix_backend(A), workgroup)
     kernel!(
         x, residual, src, b, d, A.rowptr, A.colval, A.nzval,
-        Int32(n), Val(Lanes), stage; ndrange
+        kernel_n, Val(Lanes), stage; ndrange
     )
     return nothing
 end
@@ -262,7 +278,7 @@ function setup_smoother(
     end
     state = SPAI0State(
         diagonal, temporary, residual, config, scaling,
-        backend, matrix_batch_size(A), n, 0
+        backend, matrix_batch_size(A), n, nothing
     )
     return update_smoother!(state, A)
 end
@@ -270,7 +286,7 @@ end
 function update_smoother!(state::SPAI0State, A::StaticSparsityMatrixCSR)
     require_smoother_size_and_backend(state, A, "SPAI0")
     n = matrix_nrows(A)
-    state.sweep_lanes = spai0_sweep_lanes(A)
+    state.sweep = spai0_sweep(A)
     kernel! = spai0_setup_kernel!(
         matrix_backend(A), matrix_kernel_block_size(A)
     )
@@ -347,7 +363,6 @@ function smooth_result!(
     backend = matrix_backend(A)
     kernel_block_size = matrix_kernel_block_size(A)
     n = matrix_nrows(A)
-    step! = spai0_step_kernel!(backend, kernel_block_size)
     residual_step! = spai0_residual_step_kernel!(backend, kernel_block_size)
     zero_step! = spai0_zero_residual_step_kernel!(backend, kernel_block_size)
     start = 1
@@ -362,10 +377,7 @@ function smooth_result!(
     end
     src, dst = x, state.temporary
     for _ in start:steps
-        step!(
-            dst, src, b, state.diagonal, A.rowptr, A.colval, A.nzval,
-            n; ndrange = n
-        )
+        smooth_once_to!(dst, src, A, b, state)
         src, dst = dst, src
     end
     return src
@@ -423,14 +435,14 @@ function smooth_level!(
 end
 
 function smooth_once_to!(dst, src, A::StaticSparsityMatrixCSR, b, state::SPAI0State)
-    lanes = eltype(dst) === eltype(src) === eltype(b) ? spai0_sweep_lanes(state, A, eltype(b)) : 0
+    sweep = eltype(dst) === eltype(src) === eltype(b) === eltype(A) ? state.sweep : nothing
     d = state.diagonal
-    if lanes > 1
-        spai0_subgroup_sweep!(dst, nothing, src, b, d, A, Val(lanes), Val(:post))
+    if !isnothing(sweep) && sweep.lanes > 1
+        spai0_subgroup_sweep!(dst, nothing, src, b, d, A, sweep.workgroup, Val(sweep.lanes), Val(:post))
         return dst
     end
     n = matrix_nrows(A)
-    workgroup = lanes == 1 ? 32 : matrix_kernel_block_size(A)
+    workgroup = isnothing(sweep) ? matrix_kernel_block_size(A) : sweep.workgroup
     kernel! = spai0_step_kernel!(matrix_backend(A), workgroup)
     kernel!(
         dst, src, b, d, A.rowptr, A.colval, A.nzval,
@@ -451,22 +463,23 @@ function zero_smooth_residual!(
         x, residual, A::StaticSparsityMatrixCSR, b,
         state::SPAI0State
     )
-    lanes = eltype(x) === eltype(residual) === eltype(b) ? spai0_sweep_lanes(state, A, eltype(b)) : 0
+    sweep = eltype(x) === eltype(residual) === eltype(b) === eltype(A) ? state.sweep : nothing
     n = matrix_nrows(A)
     d = state.diagonal
     backend = matrix_backend(A)
-    if lanes > 1
-        if matrix_nonzeros(A) >= 1_000_000
+    if !isnothing(sweep) && sweep.lanes > 1
+        lanes, workgroup = Val(sweep.lanes), sweep.workgroup
+        if sweep.split_zero
             # Form D*b once on these levels and reuse it for every matrix entry.
-            scale! = spai0_apply_kernel!(backend, 128)
+            scale! = spai0_apply_kernel!(backend, workgroup)
             scale!(x, b, d, n; ndrange = n)
-            spai0_subgroup_sweep!(nothing, residual, x, b, d, A, Val(lanes), Val(:residual))
+            spai0_subgroup_sweep!(nothing, residual, x, b, d, A, workgroup, lanes, Val(:residual))
         else
-            spai0_subgroup_sweep!(x, residual, nothing, b, d, A, Val(lanes), Val(:zero))
+            spai0_subgroup_sweep!(x, residual, nothing, b, d, A, workgroup, lanes, Val(:zero))
         end
         return residual
     end
-    workgroup = lanes == 1 ? 32 : matrix_kernel_block_size(A)
+    workgroup = isnothing(sweep) ? matrix_kernel_block_size(A) : sweep.workgroup
     kernel! = zero_spai0_residual_kernel!(backend, workgroup)
     kernel!(
         x, residual, b, d, A.rowptr, A.colval, A.nzval,
@@ -486,7 +499,7 @@ function zero_smooth_residual!(
         ax = zero(eltype(residual))
         @inbounds @simd for k in A.rowptr[i]:(A.rowptr[i + 1] - 1)
             j = A.colval[k]
-            ax += A.nzval[k] * diagonal[j] * b[j]
+            ax += A.nzval[k] * convert(eltype(x), diagonal[j] * b[j])
         end
         @inbounds begin
             x[i] = diagonal[i] * b[i]

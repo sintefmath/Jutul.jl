@@ -145,6 +145,12 @@ end
 
 @enum JacobiScaling::UInt8 SPAI0Scaling SPAI0WithL1OnZeroDiagonal L1JacobiScaling
 
+struct SPAI0Sweep
+    lanes::Int
+    workgroup::Int
+    split_zero::Bool
+end
+
 mutable struct SPAI0State{D, C} <: AbstractSmootherState
     diagonal::D
     temporary::Any
@@ -154,7 +160,7 @@ mutable struct SPAI0State{D, C} <: AbstractSmootherState
     backend::Any
     block_size::Int
     n::Int
-    sweep_lanes::Int
+    sweep::Union{Nothing, SPAI0Sweep}
 end
 
 mutable struct GaussSeidelState{D, C, B} <: AbstractSmootherState
