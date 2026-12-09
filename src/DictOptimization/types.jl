@@ -171,6 +171,7 @@ struct JutulOptimizationProblem
     objective
     x0
     x_setup
+    x_pos::Vector{Int}
     limits
     backend_arg::NamedTuple
     cache
@@ -203,7 +204,7 @@ struct JutulOptimizationProblem
             backend_arg = NamedTuple()
         end
         backend_arg = setup_optimization_backend_kwarg(; deps = deps, deps_ad = deps_ad, backend_arg...)
-        x0, x_setup, limits = optimization_setup(dopt)
+        (; x0, x_setup, limits, x_pos) = optimization_setup(dopt)
         if randomized_start
             for i in eachindex(x0, limits.min, limits.max)
                 mx = limits.max[i]
@@ -226,6 +227,7 @@ struct JutulOptimizationProblem
             objective,
             x0,
             x_setup,
+            x_pos,
             limits,
             backend_arg,
             adj_cache,

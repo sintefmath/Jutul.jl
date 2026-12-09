@@ -1,8 +1,11 @@
+import ..Jutul: DEFAULT_OPTIMIZATION_TOLERANCES
+
 """
     optimized_dict = optimize(dopt, objective)
     optimize(dopt::DictParameters, objective, setup_fn = dopt.setup_function;
         grad_tol = 1e-6,
         obj_change_tol = 1e-6,
+        obj_change_tol_rel = Inf,
         max_it = 25,
         opt_fun = missing,
         maximize = false,
@@ -28,12 +31,14 @@ using `free_optimization_parameter!` prior to calling the optimizer.
 - `setup_fn`: Function to set up the optimization problem. Defaults to `dopt.setup_function`
 
 # Keyword Arguments
-- `grad_tol`: Gradient tolerance for stopping criterion
-- `obj_change_tol`: Objective function change tolerance for stopping criterion
+- `grad_tol`: Absolute tolerance on the infinity norm of the projected gradient.
+- `obj_change_tol`: Absolute tolerance on the objective change between iterates.
+- `obj_change_tol_rel`: Objective change tolerance relative to the magnitude of
+  the previous objective. The default `Inf` disables this check.
 - `max_it`: Maximum number of iterations
-- `optimizer`: Symbol defining the optimization algorithm to use. Available
-  options are `:lbfgs` (default), `:lbfgsb_qp` and `:lbfgsb` (requires LBFGSB.jl
-  to be imported)
+- `optimizer`: Optimization algorithm. The default is `:lbfgsb_qp`, or
+  `:box_lm` when `least_squares = true`. Also accepts `:lbfgs`, `:lm`
+  (alias `:levenberg_marquardt`), `:unit_box_lm`, and `:lbfgsb` (requires LBFGSB.jl).
 - `opt_fun`: Optional custom optimization function. If missing, L-BFGS will be
   used. Takes in a NamedTuple containing fields `f`, `g`, `x0`, `min`, `max`.
   Here, `f(x)` returns the objective function value at `x`, `g(dFdx, x)` fills
@@ -85,7 +90,10 @@ The optimized parameters as a dictionary.
   `dopt.history.solutions`. If it is set to `:full`, the full states are also
   copied and stored for each iteration. This can use a lot of memory for large
   simulations.
-- The default optimization algorithm is L-BFGS with box constraints.
+- The built-in optimizers require the projected gradient and each enabled
+  objective change test to meet their tolerances. LBFGSB.jl uses its native
+  stopping criteria, with the smaller objective change tolerance applied to
+  its normalized objective change.
 
 ## Type of dependencies in `deps`
 The `deps` argument is used to set the type of dependency the `case` setup
@@ -104,6 +112,9 @@ which should be the case for most Jutul models.
 """
 function optimize(
         dopt::DictParameters, objective, setup_fn = dopt.setup_function;
+        grad_tol = DEFAULT_OPTIMIZATION_TOLERANCES.grad_tol,
+        obj_change_tol = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol,
+        obj_change_tol_rel = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol_rel,
         backend_arg = missing,
         info_level = 0,
         deps::Symbol = :case,
@@ -138,21 +149,36 @@ function optimize(
         randomized_start = randomized_start,
         output_path = output_path
     )
-    return optimize!(problem; kwarg...)
+    return optimize!(
+        problem;
+        grad_tol = grad_tol,
+        obj_change_tol = obj_change_tol,
+        obj_change_tol_rel = obj_change_tol_rel,
+        kwarg...
+    )
 end
 
 function optimize!(
         problem::JutulOptimizationProblem, prm0 = missing;
-        grad_tol = 1.0e-6,
-        obj_change_tol = 1.0e-6,
+        grad_tol = DEFAULT_OPTIMIZATION_TOLERANCES.grad_tol,
+        obj_change_tol = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol,
+        obj_change_tol_rel = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol_rel,
         max_it = 25,
         opt_fun = missing,
-        optimizer = :lbfgs,
+        optimizer = missing,
+        least_squares = false,
         extra_out = false,
         maximize = false,
-        scale = optimizer != :lbfgsb_qp,
+        scale = true,
+        strict_scale = false,
         kwarg...
     )
+    if least_squares
+        default_optimizer = :box_lm
+    else
+        default_optimizer = :lbfgsb_qp
+    end
+    optimizer = coalesce(optimizer, default_optimizer)
     if !ismissing(prm0)
         x0, = optimization_setup(problem, prm0)
         @. problem.x0 = x0
@@ -166,13 +192,20 @@ function optimize!(
             problem, Val(optimizer);
             grad_tol = grad_tol,
             obj_change_tol = obj_change_tol,
+            obj_change_tol_rel = obj_change_tol_rel,
             max_it = max_it,
             maximize = maximize,
             scale = scale,
+            strict_scale = strict_scale,
             kwarg...
         )
     else
-        F = Jutul.DictOptimization.setup_optimization_functions(problem, maximize = maximize, scale = scale)
+        F = Jutul.DictOptimization.setup_optimization_functions(
+            problem,
+            maximize = maximize,
+            scale = scale,
+            strict_scale = strict_scale
+        )
         x = opt_fun(F)
         x = F.descale(x)
         solver_history = F.history
@@ -213,7 +246,7 @@ function optimize!(
     return out
 end
 
-function optimize_implementation(problem, ::Val{:lbfgs}; scale = true, kwarg...)
+function optimize_implementation(problem::JutulOptimizationProblem, ::Val{:lbfgs}; scale = true, strict_scale = true, kwarg...)
     if !scale
         error("Standard lbfgs optimization without scaling is not supported.")
     end
@@ -226,10 +259,37 @@ function optimize_implementation(problem, ::Val{:lbfgs}; scale = true, kwarg...)
     return (x, history)
 end
 
-function optimize_implementation(problem::JutulOptimizationProblem, ::Val{:lbfgsb_qp}; maximize = false, scale = false, kwarg...)
+function optimize_implementation(
+        problem::JutulOptimizationProblem, ::Val{optimizer};
+        maximize = false,
+        scale = true,
+        strict_scale = false,
+        kwarg...
+    ) where {optimizer}
+    optimizer isa Symbol || error("Optimizer must be a symbol, was $optimizer ($(typeof(optimizer)))")
+    if optimizer == :lbfgsb_qp
+        opt_fn = Jutul.LBFGS.optimize_bound_constrained
+    elseif optimizer in (:lm, :levenberg_marquardt, :box_lm, :unit_box_lm)
+        opt_fn = Jutul.LevenbergMarquardt.box_lm
+        strict_scale = strict_scale || optimizer == :unit_box_lm
+    else
+        error(
+            """
+            Unknown optimizer: $optimizer. Available options:\n
+            Quasi-Newton -> :lbfgs, :lbfgsb_qp, :lbfgsb (requires LBFGSB.jl to be imported))
+            Gauss-Newton -> :levenberg_marquardt (or alias :lm), :box_lm, :unit_box_lm
+            """
+        )
+    end
+
     verbose = optimizer_verbose(problem)
-    F = Jutul.DictOptimization.setup_optimization_functions(problem, maximize = maximize, scale = scale)
-    _, x, history = Jutul.LBFGS.optimize_bound_constrained(
+    F = Jutul.DictOptimization.setup_optimization_functions(
+        problem,
+        maximize = maximize,
+        scale = scale,
+        strict_scale = strict_scale
+    )
+    _, x, history = opt_fn(
         F.x0, F.g_both, F.min, F.max;
         print = Int(verbose),
         kwarg...
@@ -237,11 +297,12 @@ function optimize_implementation(problem::JutulOptimizationProblem, ::Val{:lbfgs
     return (F.descale(x), history)
 end
 
-function optimize_implementation(problem, ::Val{optimizer}; kwarg...) where {optimizer}
-    error("Unknown optimizer: $optimizer (available: :lbgs, :lbfgsb_qp, :lbfgsb (requires LBFGSB.jl to be imported))")
-end
-
-function setup_optimization_functions(problem::JutulOptimizationProblem; maximize = false, scale = false)
+function setup_optimization_functions(
+        problem::JutulOptimizationProblem;
+        maximize = false,
+        scale = false,
+        strict_scale = false
+    )
     x0 = problem.x0
     n = length(x0)
     ub = problem.limits.max
@@ -261,8 +322,30 @@ function setup_optimization_functions(problem::JutulOptimizationProblem; maximiz
         end
     end
     # Use local variables to handle caching
-    δ = ub .- lb
-    function dx_to_du!(g)
+    δ = similar(ub)
+    if strict_scale
+        δ = ub .- lb
+    else
+        offsets = problem.x_pos
+        num_vars = length(offsets) - 1
+        for varno in 1:num_vars
+            start = offsets[varno]
+            stop = offsets[varno + 1] - 1
+            minval = Inf
+            maxval = -Inf
+            for i in start:stop
+                minval = min(minval, lb[i])
+                maxval = max(maxval, ub[i])
+            end
+            if isfinite(minval) && isfinite(maxval)
+                var_range = maxval - minval
+            else
+                var_range = 1.0
+            end
+            δ[start:stop] .= var_range
+        end
+    end
+    function dx_to_du!(g::AbstractVector)
         if scale
             for i in eachindex(g, δ)
                 g[i] = g[i] * δ[i]
@@ -271,7 +354,18 @@ function setup_optimization_functions(problem::JutulOptimizationProblem; maximiz
         return g
     end
 
-    function x_to_u(x)
+    function dx_to_du!(g::AbstractMatrix)
+        if scale
+            for i in eachindex(δ)
+                for j in axes(g, 2)
+                    g[i, j] = g[i, j] * δ[i]
+                end
+            end
+        end
+        return g
+    end
+
+    function x_to_u(x::AbstractVector)
         if scale
             u = (x - lb) ./ δ
         else
@@ -291,9 +385,9 @@ function setup_optimization_functions(problem::JutulOptimizationProblem; maximiz
 
     prev_hash = NaN
     prev_val = NaN
-    prev_grad = similar(ub)
+    prev_grad = missing
     history = Float64[]
-    function F(x, dFdx = missing)
+    function F(x, dFdx = missing; extra_out = false)
         # Whenever this function is called, we also compute the gradient. We
         # then leave it around for fetching next time if needed by hashing. A
         # potential improvement would be to avoid computing the gradient if not
@@ -312,14 +406,23 @@ function setup_optimization_functions(problem::JutulOptimizationProblem; maximiz
                 @. g = -g
             end
             prev_val = obj = f
-            prev_grad .= g
+            if ismissing(prev_grad)
+                prev_grad = copy(g)
+            else
+                prev_grad .= g
+            end
             prev_hash = hash_x
-            push!(history, obj)
+            push!(history, reduce_objective(obj))
         end
         if !ismissing(dFdx)
             dFdx .= prev_grad
         end
-        return obj
+        if extra_out
+            ret = (obj, copy(prev_grad))
+        else
+            ret = obj
+        end
+        return ret
     end
     # Evaluate objective
     function f!(x)
@@ -331,9 +434,7 @@ function setup_optimization_functions(problem::JutulOptimizationProblem; maximiz
         return dFdx
     end
     function g_both!(x)
-        dFdx = similar(x)
-        obj = F(x, dFdx)
-        return (obj, dFdx)
+        return F(x, extra_out = true)
     end
     if scale
         lb_scaled = zeros(n)
