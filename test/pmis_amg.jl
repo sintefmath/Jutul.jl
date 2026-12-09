@@ -316,6 +316,40 @@ end
 if Base.find_package("CUDA") !== nothing
     import CUDA
     if CUDA.functional()
+        @testset "SPAI0 subgroup sweeps on CUDA" begin
+            CUDA.allowscalar(false)
+            K = KAPreconditioners
+            backend = CUDA.CUDABackend()
+            for (n, band, T, I, lanes) in (
+                    (259, 2, Float64, Int32, 1),
+                    (259, 7, Float32, Int32, 8),
+                    (259, 7, Float64, Int64, 0),
+                    (2305, 256, Float64, Int32, 8),
+                )
+                rows, cols, values = Int[], Int[], T[]
+                # Leave the first row empty and make the launch tail partial.
+                for i in 2:n, j in max(1, i - band):min(n, i + band)
+                    push!(rows, i)
+                    push!(cols, j)
+                    push!(values, i == j ? T(2) : -inv(T(2band + 1)))
+                end
+                host = sparse(rows, cols, values, n, n)
+                A = K.csr_matrix(host; backend, index_type = I, use_vendor_linalg = false)
+                state = K.setup_smoother(A, K.SPAI0())
+                @test state.sweep_lanes == lanes
+                b = collect(range(T(1), T(2); length = n))
+                src = sin.(b)
+                bg, sg = CUDA.CuArray(b), CUDA.CuArray(src)
+                x, residual = similar(bg), similar(bg)
+                K.zero_smooth_residual!(x, residual, A, bg, state)
+                diagonal = Array(state.diagonal)
+                x_ref = diagonal .* b
+                @test Array(x) ≈ x_ref
+                @test Array(residual) ≈ b - host * x_ref
+                K.smooth_once_to!(x, sg, A, bg, state)
+                @test Array(x) ≈ src + diagonal .* (b - host * src)
+            end
+        end
         @testset "PMIS symbolic AMG setup on CUDA" begin
             CUDA.allowscalar(false)
             backend = CUDA.CUDABackend()

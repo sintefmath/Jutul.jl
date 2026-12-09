@@ -154,6 +154,7 @@ mutable struct SPAI0State{D, C} <: AbstractSmootherState
     backend::Any
     block_size::Int
     n::Int
+    sweep_lanes::Int
 end
 
 mutable struct GaussSeidelState{D, C, B} <: AbstractSmootherState
