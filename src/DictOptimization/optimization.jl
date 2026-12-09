@@ -486,7 +486,7 @@ function optimization_setup(dopt::DictParameters, prm = dopt.parameters; include
         x0 = x0,           # Initial value after lumping etc
         x_setup = x_setup, # Setup for raw serialization/vectorization
         limits = lims,     # Limits
-        x_pos = x_pos      # Positions into x0 to distinguish variables after lumping etc
+        x_pos = x_pos,      # Positions into x0 to distinguish variables after lumping etc
     )
 end
 
