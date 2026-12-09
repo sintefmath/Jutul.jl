@@ -227,7 +227,7 @@ function optimize!(
     return out
 end
 
-function optimize_implementation(problem, ::Val{:lbfgs}; scale = true, strict_scale = true, kwarg...)
+function optimize_implementation(problem::JutulOptimizationProblem, ::Val{:lbfgs}; scale = true, strict_scale = true, kwarg...)
     if !scale
         error("Standard lbfgs optimization without scaling is not supported.")
     end
