@@ -111,8 +111,12 @@ function Jutul.update_before_step!(psim::PArraySimulator, dt, forces; kwarg...)
 end
 
 function Jutul.update_after_step!(psim::PArraySimulator, dt, forces; kwarg...)
+    label = psim.storage[:main_label]
     reports = map(psim.storage[:simulators], forces) do sim, f
-        Jutul.update_after_step!(sim, dt, f; kwarg...)
+        # Ghost cells come after the owned cells and are reported by their owner
+        owned = 1:sim.executor.data[:n_self]
+        report_cells = isnothing(label) ? owned : Dict(label => owned)
+        Jutul.update_after_step!(sim, dt, f; report_cells = report_cells, kwarg...)
     end
     return reduce_variable_change_reports(reports, psim.storage[:variable_change_entries])
 end
