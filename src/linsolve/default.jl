@@ -175,26 +175,22 @@ function zero_jacobian_entries!(nzval)
     return nzval
 end
 
-function reset_jacobian_entries!(sys::MultiLinearizedSystem, positions, context)
-    for index in CartesianIndices(sys.subsystems)
-        row, col = Tuple(index)
-        block_positions = row == col ? positions[row] : nothing
-        reset_jacobian_entries!(sys.subsystems[index], block_positions, context)
+jacobian_subsystems(sys::MultiLinearizedSystem) = sys.subsystems
+jacobian_subsystems(sys::LinearizedSystem) = (sys,)
+
+function reset_jacobian_entries!(sys, positions, context)
+    for (block, indices) in zip(jacobian_subsystems(sys), positions)
+        reset_jacobian_entries!(block.jac_buffer, indices, context)
     end
     return sys
 end
 
-function reset_jacobian_entries!(sys::LinearizedType, positions, context)
-    nzval = nonzeros(sys.jac)
-    if isnothing(positions)
-        zero_jacobian_entries!(nzval)
-    elseif !isempty(positions)
-        z = zero(eltype(nzval))
-        threaded_loop(length(positions), context; do_wait = false) do i
-            @inbounds nzval[positions[i]] = z
-        end
+function reset_jacobian_entries!(nzval::AbstractArray, positions, context)
+    z = zero(eltype(nzval))
+    threaded_loop(length(positions), context; do_wait = false) do i
+        @inbounds nzval[positions[i]] = z
     end
-    return sys
+    return nzval
 end
 
 function build_jacobian(sparse_arg, context, layout_row, layout_col = layout_row)

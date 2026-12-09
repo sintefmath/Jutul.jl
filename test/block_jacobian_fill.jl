@@ -54,32 +54,38 @@ using KernelAbstractions: CPU
     end
 end
 
-@testset "Reset Jacobian blocks without an equation assignment" begin
-    grid = CartesianMesh((2, 1))
-    equation = Jutul.ConservationLaw(Jutul.TwoPointPotentialFlowHardCoded(grid))
-    for adjoint in (false, true)
-        layout = Jutul.BlockMajorLayout(adjoint)
-        context = DefaultContext(; matrix_layout = layout)
-        ka_context = KernelAbstractionsContext(CPU(); matrix_layout = layout)
-        accumulation = CompactAutoDiffCache(2, 2, 2; context)
-        accumulation.jacobian_positions.first_positions .= [1 13]
-        flux = CompactAutoDiffCache(2, 2, 2; context)
-        flux.jacobian_positions.first_positions .= [5 0]
-        eq_storage = Jutul.ConservationLawTPFAStorage(
-            accumulation, :TotalMasses, flux, nothing, nothing, nothing
-        )
-        storage = (A = (equations = (balance = eq_storage,),),)
-        model = (A = (equations = (balance = equation,),),)
+@testset "Reset cross-term Jacobian entries" begin
+    for groups in (nothing, [1, 2, 3]), adjoint in (false, true)
+        layout = EquationMajorLayout(adjoint)
+        context = ParallelCSRContext(; matrix_layout = layout)
+        scalar_model() = SimulationModel(ScalarTestDomain(), ScalarTestSystem(); context)
+        model = MultiModel((A = scalar_model(), B = scalar_model(), C = scalar_model()); groups, context)
+        for _ in 1:2
+            add_cross_term!(model, ScalarTestCrossTerm(); target = :A, source = :B, equation = :test_equation)
+        end
+        state0 = setup_state(model; A = Dict(:XVar => 2.0), B = Dict(:XVar => -1.0), C = Dict(:XVar => 3.0))
+        sim = transfer_to_backend(Simulator(model; state0), CPU())
+        storage, model = sim.storage, sim.model
+        lsys = storage.LinearizedSystem
+        positions = storage.jacobian_reset_positions
+        buffers = map(block -> block.jac_buffer, Jutul.jacobian_subsystems(lsys))
+        @test sum(length, positions) == 4
+        for buffer in buffers
+            fill!(buffer, 17.0)
+        end
+        Jutul.reset_jacobian_entries!(lsys, positions, model.context)
+        @test sort(vcat(buffers...)) == [0, 0, 0, 0, 17]
 
-        old_block = Jutul.SMatrix{2, 2}(1.0, 2.0, 3.0, 4.0)
-        blocks = fill(old_block, 4)
-        jac = Jutul.StaticSparsityMatrixCSR(blocks, [1, 2, 1, 2], [1, 3, 5], 2, 2, CPU())
-        r, dx = zeros(4), zeros(4)
-        system = LinearizedSystem(jac, r, dx, reinterpret(Float64, blocks), r, dx, layout)
-
-        positions = Jutul.KernelExecution.jacobian_reset_positions(storage, model, [:A], system, ka_context)
-        @test positions == [3]
-        Jutul.reset_jacobian_entries!(system, positions, ka_context)
-        @test blocks == [old_block, old_block, zero(old_block), old_block]
+        Jutul.update_state_dependents!(storage, model, 1.0, setup_forces(model))
+        Jutul.data(storage)[:jacobian_reset_positions] = nothing
+        Jutul.update_linearized_system!(storage, model)
+        reference, residual = map(copy, buffers), copy(lsys.r_buffer)
+        for buffer in buffers
+            fill!(buffer, 17.0)
+        end
+        Jutul.data(storage)[:jacobian_reset_positions] = positions
+        Jutul.update_linearized_system!(storage, model)
+        @test buffers == reference
+        @test lsys.r_buffer == residual
     end
 end

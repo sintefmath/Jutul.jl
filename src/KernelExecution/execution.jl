@@ -1327,7 +1327,7 @@ function transfer_multimodel_to_backend(
     ignored = (
         :state, :state0, :LinearizedSystem, :cross_terms,
         :cross_term_targets_no_symmetry, :cross_term_targets_with_symmetry,
-        :multi_model_maps, :eq_maps,
+        :multi_model_maps, :eq_maps, :jacobian_reset_positions,
     )
     model_keys = submodels_symbols(model_cpu)
     for (key, value) in pairs(data(storage_setup))
@@ -1410,59 +1410,33 @@ function transfer_multimodel_to_backend(
 end
 
 function setup_jacobian_reset_positions(storage, model, context)
-    lsys = storage.LinearizedSystem
-    model_keys = collect(submodels_symbols(model))
-    if lsys isa LinearizedSystem
-        return jacobian_reset_positions(storage, model, model_keys, lsys, context)
-    end
-    positions = map(axes(lsys.subsystems, 1)) do group
-        group_keys = model_keys[model.groups .== group]
-        jacobian_reset_positions(storage, model, group_keys, lsys[group, group], context)
-    end
-    return all(isnothing, positions) ? nothing : positions
-end
-
-function jacobian_reset_positions(storage, model, model_keys, lsys, context)
-    blocks = nonzeros(lsys.jac)
-    eltype(blocks) <: StaticArrays.StaticMatrix || return nothing
-    block_shape = size(eltype(blocks))
-    needs_reset = trues(length(blocks))
-    for key in model_keys
-        for (name, equation) in pairs(model[key].equations)
-            eq_storage = storage[key].equations[name]
-            if !(equation isa ConservationLaw{<:Any, <:TwoPointPotentialFlowHardCoded}) ||
-                    !(eq_storage isa ConservationLawTPFAStorage) ||
-                    !(eq_storage.half_face_flux_cells isa CompactAutoDiffCache) ||
-                    !isnothing(eq_storage.half_face_flux_faces)
-                return nothing
-            end
-            # The accumulation and cell flux assembly assign entire blocks.
-            # Cross terms are added afterwards, so clear any unassigned blocks.
-            accumulation = eq_storage.accumulation.jacobian_positions
-            flux = eq_storage.half_face_flux_cells.jacobian_positions
-            mark_assigned_jacobian_blocks!(needs_reset, accumulation, block_shape) || return nothing
-            mark_assigned_jacobian_blocks!(needs_reset, flux, block_shape) || return nothing
+    blocks = Jutul.jacobian_subsystems(storage.LinearizedSystem)
+    positions = IdDict(block.jac_buffer => Int[] for block in blocks)
+    for (pair, term) in zip(model.cross_terms, storage.cross_terms)
+        collect_cross_term_positions!(positions, storage, model, pair, term, pair.source, pair.target)
+        if Jutul.has_symmetry(pair)
+            collect_cross_term_positions!(positions, storage, model, pair, term, pair.target, pair.source)
         end
     end
-    all(needs_reset) && return nothing
-    return Adapt.adapt(context, findall(needs_reset))
+    return map(blocks) do block
+        Adapt.adapt(context, sort!(unique!(positions[block.jac_buffer])))
+    end
 end
 
-mark_assigned_jacobian_blocks!(needs_reset, positions, block_shape) = false
-
-function mark_assigned_jacobian_blocks!(
-        needs_reset, positions::Jutul.BlockJacobianPositions{I, Ne, Np}, block_shape
-    ) where {I, Ne, Np}
-    (Ne, Np) == block_shape || return false
-    for position in positions.first_positions
-        if position > 0
-            block, offset = divrem(position - 1, Ne * Np)
-            if iszero(offset)
-                needs_reset[block + 1] = false
-            end
-        end
+function collect_cross_term_positions!(positions, storage, model, pair, term, source, target)
+    _, _, _, target_caches, source_alignment, _ = Jutul.source_impact_for_pair(pair, term, target)
+    diagonal = Jutul.get_linearized_system_submodel(storage, model, target)
+    offdiagonal = Jutul.get_linearized_system_model_pair(storage, model, source, target)
+    # Equation assembly initializes its own entries. Clear the cross-term
+    # entries before equations are assembled so overlapping writes are safe.
+    for (entity, cache) in pairs(target_caches)
+        entity == :numeric && continue
+        append!(positions[diagonal.jac_buffer], (i for i in cache.jacobian_positions if i > 0))
     end
-    return true
+    for alignment in values(source_alignment)
+        append!(positions[offdiagonal.jac_buffer], (i for i in alignment if i > 0))
+    end
+    return nothing
 end
 
 function transfer_adjoint_simulator(simulator, execution_model::KASimulationModel)
