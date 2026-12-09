@@ -1,4 +1,5 @@
 using Jutul, Test
+using KernelAbstractions: CPU
 
 @testset "Adjoint utilities" begin
     struct TestSystem <: Jutul.JutulSystem
@@ -20,20 +21,20 @@ using Jutul, Test
     Jutul.values_per_entity(model, v::MatrixTestVariable) = v.n
 
 
-    function setup_test_model(layout)
+    function setup_test_model(context)
         nx = 2
         ny = 1
         cm = CartesianMesh((nx, ny))
         sys = TestSystem()
-        m = SimulationModel(cm, sys, context = DefaultContext(matrix_layout = layout))
+        m = SimulationModel(cm, sys; context)
         m.primary_variables[:Scalar] = ScalarTestVariable()
         m.primary_variables[:Fraction] = FractionTestVariables(3)
         m.primary_variables[:Matrix] = MatrixTestVariable(4)
         return m
     end
 
-    eq_model = setup_test_model(EquationMajorLayout())
-    block_model = setup_test_model(BlockMajorLayout())
+    eq_model = setup_test_model(DefaultContext(matrix_layout = EquationMajorLayout()))
+    block_model = setup_test_model(DefaultContext(matrix_layout = BlockMajorLayout()))
 
     scalar = [
         1.0, 2.0,
@@ -79,6 +80,14 @@ using Jutul, Test
     block_y_ref = [1.0, 0.1, 0.3, 10, 30, 50, 70, 2.0, 0.2, 0.4, 20, 40, 60, 80]
     @test block_y == block_y_ref
     @test Jutul.adjoint_transfer_canonical_order(block_y, block_model; to_canonical = true) == block_x
+
+    ka_context = KernelAbstractionsContext(CPU(); matrix_layout = BlockMajorLayout())
+    ka_model = setup_test_model(ka_context)
+    multimodel = MultiModel((Host = block_model, Backend = ka_model))
+    canonical = vcat(block_x, 2 .* block_x)
+    block_order = vcat(block_y_ref, 2 .* block_y_ref)
+    @test Jutul.adjoint_transfer_canonical_order(canonical, multimodel; to_canonical = false) == block_order
+    @test Jutul.adjoint_transfer_canonical_order(block_order, multimodel; to_canonical = true) == canonical
 
     x = Dict(
         "a" => Dict("b" => Dict(:c => 42)),

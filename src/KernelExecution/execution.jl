@@ -1456,8 +1456,8 @@ end
 end
 
 function adjoint_transfer_canonical_order_inner!(
-        destination::AbstractArray,
-        source::AbstractArray, model::KASimulationModel, ::BlockMajorLayout,
+        destination::AbstractVector,
+        source::AbstractVector, model::KASimulationModel, ::BlockMajorLayout,
         to_canonical
     )
     bz = 0
