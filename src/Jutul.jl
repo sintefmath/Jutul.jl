@@ -127,6 +127,8 @@ include("NFVM/NFVM.jl")
 # Weighted essentially non-oscillatory (WENO) schemes
 include("WENO/WENO.jl")
 
+include("optimization_convergence.jl")
+
 # LBFGS suitable for PDE optimization
 include("LBFGS/LBFGS.jl")
 using .LBFGS

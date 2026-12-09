@@ -1,5 +1,5 @@
 module JutulLBFGSBExt
-using Jutul
+import Jutul
 import LBFGSB
 
 function Jutul.check_lbfgsb_availability_impl()
@@ -10,8 +10,9 @@ import Jutul.DictOptimization as DO
 
 function DO.optimize_implementation(
         problem::DO.JutulOptimizationProblem, ::Val{:lbfgsb};
-        grad_tol = 1.0e-6,
-        obj_change_tol = 1.0e-6,
+        grad_tol = Jutul.DEFAULT_OPTIMIZATION_TOLERANCES.grad_tol,
+        obj_change_tol = Jutul.DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol,
+        obj_change_tol_rel = Jutul.DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol_rel,
         max_it = 25,
         maxfun = 4 * max_it,
         maximize = false,
@@ -25,12 +26,19 @@ function DO.optimize_implementation(
         scale = scale,
         strict_scale = strict_scale
     )
+    # LBFGSB compares normalized objective change to factr * eps(Float64).
+    change_tol = Jutul.optimization_absolute_tolerance(1.0, obj_change_tol, obj_change_tol_rel)
+    factr = if change_tol == Inf
+        0.0
+    else
+        change_tol / eps(Float64)
+    end
     _, x = LBFGSB.lbfgsb(
         F.f, F.g, F.x0;
         lb = F.min,
         ub = F.max,
         iprint = 1,
-        factr = 1.0 / obj_change_tol,
+        factr = factr,
         pgtol = grad_tol,
         maxiter = max_it,
         maxfun = maxfun,

@@ -20,6 +20,39 @@ import Jutul.LBFGS: box_bfgs
     end
 end
 
+@testset "Built-in optimization convergence tolerances" begin
+    objective(x) = (1 + (only(x) - 0.25)^4, [4 * (only(x) - 0.25)^3])
+    function residual(x)
+        δ = only(x) - 0.25
+        return ([1.0, δ^2], reshape([0.0, 2δ], 2, 1))
+    end
+    x0 = [0.8]
+    function solve(solver; kwargs...)
+        if solver == :legacy
+            _, _, h = unit_box_bfgs(x0, objective; print = 0, kwargs...)
+            return (h.val, h.pg)
+        elseif solver == :qp
+            _, _, h = Jutul.LBFGS.optimize_bound_constrained(x0, objective, 0.0, 1.0; print = 0, kwargs...)
+            return ([step.obj_info.v for step in h], [step.obj_info.pg for step in h])
+        else
+            _, _, h = Jutul.LevenbergMarquardt.unit_box_lm(x0, residual; print = 0, kwargs...)
+            return (h.val, h.pg)
+        end
+    end
+
+    for solver in (:legacy, :qp, :lm)
+        @testset "$solver" begin
+            for (grad_tol, abs_tol, rel_tol) in ((0.1, 1.0e-8, Inf), (0.1, Inf, 1.0e-8), (1.0e-5, Inf, Inf))
+                values, gradients = solve(solver; grad_tol = grad_tol, obj_change_tol = abs_tol, obj_change_tol_rel = rel_tol)
+                change = abs(values[end] - values[end - 1])
+                @test gradients[end] <= grad_tol
+                @test change <= abs_tol
+                @test change <= rel_tol * abs(values[end - 1])
+            end
+        end
+    end
+end
+
 function Rosenbrock(u0, lb, ub, n; scale = true)
     @assert length(u0) == n
     if scale

@@ -21,14 +21,16 @@ Partial translation/improvement of the MRST function `optimizeBoundConstrained`.
 - `history::Any=nothing`: For warm starting based on previous optimization (requires `output_hessian=true`)
 
 ## Stopping Criteria
-- `grad_tol::Float64=-Inf`: Absolute tolerance of inf-norm of projected gradient
-- `grad_rel_tol::Float64=1.0e-4`: Relative gradient tolerance (sets `grad_tol` if finite)
-- `obj_tol::Float64=-Inf`: Absolute tolerance on objective value (returns if abs(objective) < tol)
-- `obj_rel_tol::Float64=1e-4`: Relative tolerance on objective value (sets `obj_tol` if finite)
-- `obj_change_tol::Float64=-Inf`: Absolute tolerance on objective change between iterations
-- `obj_change_tol_rel::Float64=1.0e-7`: Relative tolerance on objective change (sets `obj_change_tol` if finite)
+- `grad_tol::Float64=1.0e-6`: Absolute tolerance of inf-norm of projected gradient
+- `grad_rel_tol::Float64=Inf`: Additional gradient tolerance relative to the initial gradient norm
+- `obj_change_tol::Float64=1.0e-6`: Absolute tolerance on objective change between iterations
+- `obj_change_tol_rel::Float64=Inf`: Relative tolerance on objective change, based on the previous objective magnitude
+- `obj_tol::Float64=Inf`: Optional tolerance on objective magnitude
+- `obj_rel_tol::Float64=Inf`: Optional tolerance on objective magnitude relative to its initial value
 - `max_it::Int=25`: Maximum number of iterations
 - Line search failure also triggers termination (after Hessian reset attempts)
+
+Convergence requires meeting all enabled tolerances.
 
 ## Line Search Options)
 - `use_new_line_search::Bool=false`: Whether to use new line search implementation (from inexact_line_search.jl) 
@@ -72,12 +74,12 @@ function optimize_bound_constrained(
         maximize = false,
         step_init = NaN,
         max_initial_update = 0.1,
-        obj_tol = -Inf,
-        obj_rel_tol = 1.0e-4,
-        grad_tol = -Inf,
-        grad_rel_tol = 1.0e-4,
-        obj_change_tol = -Inf,
-        obj_change_tol_rel = 1.0e-7,
+        obj_tol = Inf,
+        obj_rel_tol = Inf,
+        grad_tol = DEFAULT_OPTIMIZATION_TOLERANCES.grad_tol,
+        grad_rel_tol = Inf,
+        obj_change_tol = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol,
+        obj_change_tol_rel = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol_rel,
         max_it = 25,
         print = 1,
         use_new_line_search = true,
@@ -136,17 +138,16 @@ function optimize_bound_constrained(
         # If not provided, set initial step
         step = step_init
         if isnan(step) || step <= 0
-            step = max_initial_update / maximum(abs.(g0 .* (ub .- lb)))
+            scaled_grad = maximum(abs.(g0 .* (ub .- lb)))
+            step = if iszero(scaled_grad)
+                1.0
+            else
+                max_initial_update / scaled_grad
+            end
         end
         # Update absolute stopping tolerances based on relative
-        if isfinite(obj_change_tol_rel) && obj_change_tol_rel > 0
-            obj_change_tol = max(obj_change_tol_rel * abs(v0), obj_change_tol)
-        end
-        if isfinite(grad_rel_tol) && grad_rel_tol > 0
-            grad_tol = max(grad_rel_tol * norm(g0, Inf), grad_tol)
-        end
-        if isfinite(obj_rel_tol) && obj_rel_tol > 0
-            obj_tol = max(obj_rel_tol * abs(v0), obj_tol)
+        if isfinite(grad_rel_tol) && grad_rel_tol >= 0
+            grad_tol = min(grad_rel_tol * norm(g0, Inf), grad_tol)
         end
         # Initialize trust region radius
         r_trust = trust_region_init
@@ -169,22 +170,18 @@ function optimize_bound_constrained(
         r_trust = history.r[it]
     end
     # Print info for iteration 0
-    info = update_info!(nothing; obj_info = (v = obj_sign * v0, pg = norm(g0, Inf), n_active = 0))
+    active = get_active_bounds(u0, -g0, lb, ub)
+    pg = proj_q(g0, active)
+    n_active = count(active)
+    info = update_info!(nothing; obj_info = (v = obj_sign * v0, pg = norm(pg, Inf), n_active = n_active))
     if print > 0
         print_info_step(info)
     end
     v, u, g = v0, copy(u0), copy(g0)
-    n_active = 0
-    success = false
-    stop_flags = Dict(
-        :grad => false, :obj_change => false, :obj => false,
-        :ls_fail => false, :maxit => false
-    )
-    stop_tols = (
-        grad = grad_tol, obj_change = obj_change_tol, obj = obj_tol,
-        ls_fail = true, maxit = max_it,
-    )
-    while !any(values(stop_flags))
+    obj_target = optimization_absolute_tolerance(v0, obj_tol, obj_rel_tol)
+    converged = optimization_converged(norm(pg, Inf), v0, v0, grad_tol, obj_change_tol, obj_change_tol_rel) && abs(v0) <= obj_target
+    ls_failed = false
+    while it < max_it && !converged && !ls_failed
         it += 1
         # Determine current bounds based on trust region
         if !use_trust_region
@@ -193,14 +190,14 @@ function optimize_bound_constrained(
             lb_cur, ub_cur = incorporate_trust_region(u0, r_trust, lb, ub)
         end
         # Get search direction by solving QP problem
-        d, H, H_prev, pg, ls_max_step, qpinfo = get_search_direction_qp!(
+        d, H, H_prev, _, ls_max_step, qpinfo = get_search_direction_qp!(
             u0, g0, H, H_prev, lb_cur, ub_cur,
-            grad_tol, max_it_qp, active_chunk_tol
+            max_it_qp, active_chunk_tol
         )
 
         # No step is taken if the QP solve did not produce a search direction
         ls_success = false
-        if ls_max_step > 0.0
+        if ls_max_step > 0.0 && !iszero(d)
             if !use_new_line_search
                 # Perform line-search (from constrained_optimizer.jl)
                 u, v, g, lsinfo = line_search(
@@ -212,7 +209,7 @@ function optimize_bound_constrained(
                     line_searchmax_it = ls_max_it,
                     maxStep = ls_max_step
                 )
-                ls_success = v < v0 - 100 * eps() * abs(v0) # somewhat ad-hoc
+                ls_success = v < v0
             else
                 # Perform line-search (from inexact_line_search.jl)
                 ls_success, u, v, g, lsinfo = inexact_line_search(
@@ -223,6 +220,7 @@ function optimize_bound_constrained(
                     max_step_increase = ls_max_step_increase,
                     max_step = ls_max_step,
                     step_diff_tol = ls_step_diff_tol,
+                    value_diff_tol = eps(),
                     verbosity = ls_verbosity,
                     reduction_factor_failure = ls_reduction_factor_failure
                 )
@@ -233,8 +231,9 @@ function optimize_bound_constrained(
                     H = reset!(H)
                     @warn("Line search failed, resetting Hessian approximation and restarting iteration.")
                 else
-                    stop_flags[:ls_fail] = true
+                    ls_failed = true
                 end
+                v, u, g = v0, copy(u0), copy(g0)
                 continue
             end
             # predicted reduction in objective
@@ -277,17 +276,14 @@ function optimize_bound_constrained(
             tr_info = (r_trust = r_trust, rho = rho)
         else
             # No update -> no info
-            lsinfo = qp_info = tr_info = nothing
+            lsinfo = tr_info = nothing
         end
         obj_info = (v = obj_sign * v, pg = norm(pg, Inf), n_active = n_active)
         info = update_info!(info; obj_info = obj_info, qp_info = qpinfo, ls_info = lsinfo, tr_info = tr_info)
 
         # Check stopping criteria
-        stop_flags[:grad] = norm(pg, Inf) < stop_tols.grad
-        stop_flags[:obj] = abs(v) < stop_tols.obj
-        stop_flags[:obj_change] = abs(v - v0) < stop_tols.obj_change
-        stop_flags[:maxit] = it >= stop_tols.maxit
-        stop_flags[:ls_fail] = !ls_success
+        converged = optimization_converged(norm(pg, Inf), v, v0, grad_tol, obj_change_tol, obj_change_tol_rel) && abs(v) <= obj_target
+        ls_failed = !ls_success && !converged
         # Reset for next iteration
         v0, u0, g0 = v, copy(u), copy(g)
         if print > 0
@@ -299,7 +295,7 @@ function optimize_bound_constrained(
         u = u .* (ub_orig .- lb_orig) .+ lb_orig
     end
     if print > 0
-        print_end_message(stop_flags, stop_tols, info)
+        print_end_message(converged, ls_failed, max_it, info, grad_tol)
     end
     return (obj_sign * v, u, info)
 end
@@ -313,11 +309,11 @@ end
 """
 Get search direction by solving QP problem iteratively
 """
-function get_search_direction_qp!(u, g, H, H_prev, lb, ub, grad_tol, max_it_qp, active_chunk_tol)
-    # Check whether projected gradient is below threshold
+function get_search_direction_qp!(u, g, H, H_prev, lb, ub, max_it_qp, active_chunk_tol)
+    # Without a feasible gradient there is no descent direction.
     active = get_active_bounds(u, -g, lb, ub)
     pg = g[.!active]
-    if norm(pg, Inf) <= grad_tol
+    if iszero(pg)
         d = zeros(size(u))
         max_step = 0.0
         qpinfo = nothing
@@ -601,35 +597,15 @@ function print_info_step(info; it = length(info) - 1)
     )
 end
 
-function print_end_message(stop_flags, stop_tols, info)
+function print_end_message(converged, ls_failed, max_it, info, grad_tol)
     @printf("\n*** Optimization stopped: ")
-    return if stop_flags[:maxit]
-        @printf("maximum iterations (%d) reached. ***\n\n", stop_tols.maxit)
-    elseif stop_flags[:grad]
+    return if converged
         pg = info[end].obj_info.pg
-        pg0 = info[1].obj_info.pg
-        @printf(
-            "projected gradient norm %.2e < %.2e (relative %.2e < %.2e). ***\n\n",
-            pg, stop_tols.grad, pg / pg0, stop_tols.grad / pg0
-        )
-    elseif stop_flags[:obj_change]
-        dobj = abs(info[end].obj_info.v - info[end - 1].obj_info.v)
-        obj0 = info[1].obj_info.v
-        @printf(
-            "objective change %.2e < %.2e (relative %.2e < %.2e). ***\n\n",
-            dobj, stop_tols.obj_change, dobj / obj0, stop_tols.obj_change / obj0
-        )
-    elseif stop_flags[:obj]
-        obj0 = info[1].obj_info.v
-        obj = info[end].obj_info.v
-        @printf(
-            "objective value %.2e < %.2e (relative %.2e < %.2e). ***\n\n",
-            obj, stop_tols.obj, obj / obj0, stop_tols.obj / obj0
-        )
-    elseif stop_flags[:ls_fail]
-        @printf("line search failed to find improvement in objective. ***\n\n")
+        @printf("convergence tolerances met (projected gradient norm %.2e <= %.2e). ***\n\n", pg, grad_tol)
+    elseif ls_failed
+        @printf("no improving step found. ***\n\n")
     else
-        @printf("??? unknown reason ??? *** \n\n")
+        @printf("maximum iterations (%d) reached. ***\n\n", max_it)
     end
 end
 

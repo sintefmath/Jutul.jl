@@ -21,9 +21,12 @@ This is a port of the MRST function `unitBoxBFGS`, relicensed under MIT.
 - `history::Any=nothing`: For warm starting based on previous optimization (requires `output_hessian=true`)
 
 ## Stopping Criteria
-- `grad_tol::Float64=1e-3`: Absolute tolerance of inf-norm of projected gradient
-- `obj_change_tol::Float64=5e-4`: Absolute objective update tolerance
+- `grad_tol::Float64=1.0e-6`: Absolute tolerance of inf-norm of projected gradient
+- `obj_change_tol::Float64=1.0e-6`: Absolute objective update tolerance
+- `obj_change_tol_rel::Float64=Inf`: Relative objective update tolerance, based on the previous objective magnitude
 - `max_it::Int=25`: Maximum number of iterations
+
+Convergence requires meeting all enabled tolerances.
 
 ## Line Search Options
 - `line_searchmax_it::Int=5`: Maximum number of line-search iterations
@@ -64,9 +67,9 @@ function unit_box_bfgs(
         maximize = false,
         step_init = NaN,
         max_initial_update = 0.05,
-        grad_tol = 1.0e-3,
-        obj_change_tol = 5.0e-4,
-        obj_change_tol_rel = -Inf,
+        grad_tol = DEFAULT_OPTIMIZATION_TOLERANCES.grad_tol,
+        obj_change_tol = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol,
+        obj_change_tol_rel = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol_rel,
         max_it = 25,
         time_limit = Inf,
         use_bfgs = true,
@@ -100,7 +103,12 @@ function unit_box_bfgs(
         # If not provided, set initial step
         step = step_init
         if isnan(step) || step <= 0
-            step = max_initial_update / maximum(abs.(g0))
+            grad_norm = norm(g0, Inf)
+            step = if iszero(grad_norm)
+                1.0
+            else
+                max_initial_update / grad_norm
+            end
         end
         # Initial Hessian-approximation
         if limited_memory
@@ -109,82 +117,52 @@ function unit_box_bfgs(
             Hi = step
         end
         HiPrev = deepcopy(Hi)
-        it = 0
-        # Setup struct for gathering optimization history
-        history = update_history!([], objSign * v0, u0, norm(g0), NaN, NaN, NaN, Hi, output_hessian = output_hessian)
     else
         error("Warm-start not implemented yet")
     end
-    v, u = deepcopy(v0), deepcopy(u0)
-    if print > 0
-        printInfo(history, it)
-    end
-
-    success = false
-    g = deepcopy(g0)
-    while !success
-        it = it + 1
-        d, Hi, pg, maxStep = get_search_direction(u0, g0, Hi, HiPrev, c)
-        if !(norm(pg, Inf) < grad_tol) && !isempty(d)
-            # Perform line-search
-            tmp, flag, fixed = check_feasible(u0 + d, c, enforce_feasible)
-            if !flag && fixed
-                d = tmp - u0
-            end
-            u, v, g, lsinfo = line_search(u0, v0, g0, d, f!; maxStep = maxStep, kwarg...)
-            # Update Hessian approximation
-            if use_bfgs
-                du, dg = u - u0, g - g0
-                # if any of the gradient entries are not defined, we set
-                # the difference to zero
-                dg[.!isfinite.(dg)] .= 0
-                if du' * dg > sqrt(eps()) * norm(du) * norm(dg)
-                    HiPrev = deepcopy(Hi)
-                    if isa(Hi, LimitedMemoryHessianLegacy)
-                        Hi = update(Hi, du, dg)
-                    else
-                        r = 1 / (du' * dg)
-                        nu = length(u)
-                        V = sparse(1:nu, 1:nu, 1) - r * dg * du'
-                        Hi = V' * Hi * V + r * (du * du')
-                    end
-                elseif it > 1
-                    print_msg("Hessian not updated during iteration $it", :yellow)
-                end
-            end
-            # Update history
-            history = update_history!(
-                history, objSign * v, u, norm(pg, Inf),
-                lsinfo.step,
-                lsinfo.nits,
-                lsinfo.flag,
-                Hi,
-                output_hessian = output_hessian
-            )
-        else
-            history = update_history!(
-                history, objSign * v, u, norm(pg, Inf),
-                0,
-                0,
-                0,
-                Hi,
-                output_hessian = output_hessian
-            )
-        end
-        # Check stopping criteria t0
-        grad_done = (norm(pg, Inf) < grad_tol)
-        it_done = (it >= max_it)
-        change_done = abs(v - v0) < obj_change_tol
-        relchange_done = abs((v - v0) / v) < obj_change_tol_rel
-        time_done = (time() - t0 > time_limit)
-        # Either criterion is enough to terminate
-        success = grad_done || it_done || change_done || relchange_done || time_done
-        u0 = deepcopy(u)
-        v0 = deepcopy(v)
-        g0 = deepcopy(g)
+    v, u, g = v0, u0, g0
+    previous_v = v
+    lsinfo = (step = NaN, nits = NaN, flag = NaN)
+    history = OptimizationHistory()
+    for it in 0:max_it
+        d, Hi, pg, maxStep = get_search_direction(u, g, Hi, HiPrev, c)
+        pg_norm = norm(pg, Inf)
+        history = update_history!(
+            history, objSign * v, u, pg_norm, lsinfo.step, lsinfo.nits, lsinfo.flag,
+            Hi, output_hessian = output_hessian
+        )
         if print > 0
             printInfo(history, it)
         end
+        converged = optimization_converged(pg_norm, v, previous_v, grad_tol, obj_change_tol, obj_change_tol_rel)
+        if converged || isempty(d) || it == max_it || time() - t0 > time_limit
+            break
+        end
+
+        tmp, flag, fixed = check_feasible(u + d, c, enforce_feasible)
+        if !flag && fixed
+            d = tmp - u
+        end
+        next_u, next_v, next_g, lsinfo = line_search(u, v, g, d, f!; maxStep = maxStep, kwarg...)
+        next_v < v || break
+        if use_bfgs
+            du, dg = next_u - u, next_g - g
+            dg[.!isfinite.(dg)] .= 0
+            if du' * dg > sqrt(eps()) * norm(du) * norm(dg)
+                HiPrev = deepcopy(Hi)
+                if isa(Hi, LimitedMemoryHessianLegacy)
+                    Hi = update(Hi, du, dg)
+                else
+                    r = 1 / (du' * dg)
+                    nu = length(u)
+                    V = sparse(1:nu, 1:nu, 1) - r * dg * du'
+                    Hi = V' * Hi * V + r * (du * du')
+                end
+            elseif it > 0
+                print_msg("Hessian not updated during iteration $(it + 1)", :yellow)
+            end
+        end
+        previous_v, v, u, g = v, next_v, next_u, next_g
     end
     if maximize
         v = -v

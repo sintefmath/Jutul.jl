@@ -2,6 +2,7 @@ module LevenbergMarquardt
 
 using LinearAlgebra: Diagonal, I, Symmetric, diag, dot, norm
 using Printf: @printf
+import ..Jutul: DEFAULT_OPTIMIZATION_TOLERANCES, optimization_absolute_tolerance, optimization_converged
 
 export levenberg_marquardt, box_lm, unit_box_lm
 
@@ -27,13 +28,15 @@ or a smaller trust region.
 - `update_strategy = :simple`: Update the damping directly. Use `:trust_region` to adjust a step radius.
 - `radius_increase = 2.0`, `radius_decrease = 0.25`: Factors for expanding and shrinking the trust region.
 - `grad_tol = 1e-6`: Absolute infinity-norm tolerance for the projected gradient of `sum(abs2, r) / 2`.
-- `update_tol = 1e-6`: Absolute Euclidean norm tolerance for an accepted step.
-- `obj_tol = 1e-5`, `obj_rel_tol = 0.0`: Absolute objective tolerance and tolerance relative to the initial objective.
-- `obj_change_tol_rel = -Inf`: Relative objective change tolerance between accepted iterates.
-- `obj_change_tol = -Inf`: Absolute objective change between accepted iterates.
+- `obj_change_tol = 1e-6`: Absolute objective change tolerance between accepted iterates.
+- `obj_change_tol_rel = Inf`: Relative objective change tolerance, based on the previous objective magnitude.
+- `update_tol = Inf`: Optional Euclidean norm tolerance for an accepted step.
+- `obj_tol = Inf`, `obj_rel_tol = Inf`: Optional absolute objective tolerance and tolerance relative to the initial objective.
 - `max_it = 20`, `max_fun_evals = 1 + 2max_it`: Limits on accepted steps and callback evaluations, respectively.
 - `time_limit = Inf`: Time limit in seconds, checked between callback evaluations.
 - `print = 1`: Use `0` to silence iteration output.
+
+Convergence requires meeting all enabled tolerances.
 
 Returns `(v, x, history)` with the best objective and parameters. The history
 fields `val`, `u`, `pg`, `lambda`, `rho`, `n_it`, and `du` record the objective,
@@ -55,12 +58,12 @@ function levenberg_marquardt(
         update_strategy = :simple,
         radius_increase = 2.0,
         radius_decrease = 0.25,
-        grad_tol = 1.0e-6,
-        update_tol = 1.0e-6,
-        obj_tol = 1.0e-5,
-        obj_rel_tol = 0.0,
-        obj_change_tol_rel = -Inf,
-        obj_change_tol = -Inf,
+        grad_tol = DEFAULT_OPTIMIZATION_TOLERANCES.grad_tol,
+        update_tol = Inf,
+        obj_tol = Inf,
+        obj_rel_tol = Inf,
+        obj_change_tol_rel = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol_rel,
+        obj_change_tol = DEFAULT_OPTIMIZATION_TOLERANCES.obj_change_tol,
         max_it::Integer = 20,
         max_fun_evals::Integer = 1 + 2max_it,
         time_limit = Inf,
@@ -96,7 +99,8 @@ function levenberg_marquardt(
     val = lm_objective(residual, jacobian, n)
     isfinite(val) || throw(ArgumentError("Initial residual and Jacobian must be finite"))
     n_residuals = length(residual)
-    initial_val = val
+    previous_val = val
+    obj_target = optimization_absolute_tolerance(val, obj_tol, obj_rel_tol)
     n_fun_evals = 1
     n_trials = 0
     λ, λ_min, λ_max = promote(float(lambda_init), float(lambda_min), float(lambda_max))
@@ -114,10 +118,9 @@ function levenberg_marquardt(
 
     local status
     while true
-        status = if iszero(model.pg) || model.pg <= grad_tol
-            :grad_tol
-        elseif val <= max(obj_tol, obj_rel_tol * initial_val)
-            :obj_tol
+        converged = optimization_converged(model.pg, val, previous_val, grad_tol, obj_change_tol, obj_change_tol_rel)
+        status = if converged && val <= obj_target && history.du[end] <= update_tol
+            :converged
         elseif length(history.val) > max_it
             :max_it
         elseif n_fun_evals >= max_fun_evals
@@ -167,8 +170,7 @@ function levenberg_marquardt(
         trial_val = lm_objective(trial_r, trial_J, n, n_residuals)
         ρ = isfinite(trial_val) ? (val - trial_val) / predicted : -Inf
         if ρ > 0
-            change = val - trial_val
-            x, val = trial, trial_val
+            previous_val, x, val = val, trial, trial_val
             model = lm_model(trial_r, trial_J, x, lb, ub, scaled_damping)
             push!(history.val, val)
             push!(history.u, copy(x))
@@ -179,16 +181,6 @@ function levenberg_marquardt(
             push!(history.du, step_norm)
             n_trials = 0
             print > 0 && print_lm_iteration(history)
-            if step_norm <= update_tol
-                status = :update_tol
-                break
-            elseif change <= obj_change_tol
-                status = :obj_change_tol
-                break
-            elseif change <= obj_change_tol_rel * val
-                status = :obj_change_tol_rel
-                break
-            end
         end
 
         if ρ < poor
