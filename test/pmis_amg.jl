@@ -280,6 +280,30 @@ function check_galerkin_gather(backend)
     return nothing
 end
 
+function check_spai0_zero_sweep(backend)
+    K = KAPreconditioners
+    n = 259
+    rows = repeat(2:n; inner = 12)
+    cols = repeat(1:12, n - 1)
+    host = sparse(rows, cols, fill(8.0, length(rows)), n, n)
+    host[1, 1] = 1.0e-308
+    b = zeros(n)
+    b[1] = 1.0e-308
+    A = K.csr_matrix(host; backend, index_type = Int64, use_vendor_linalg = false)
+    state = K.setup_smoother(A, K.SPAI0())
+    rhs = K.backend_copy(backend, b)
+    x, residual = similar(rhs), similar(rhs)
+    K.zero_smooth_residual!(x, residual, A, rhs, state)
+    correction = Array(x)
+    @test correction[1] ≈ 1
+    @test Array(residual) ≈ b - host * correction
+    return nothing
+end
+
+@testset "SPAI0 zero sweep on CPU" begin
+    check_spai0_zero_sweep(KAPreconditioners.KernelAbstractions.CPU())
+end
+
 @testset "Galerkin storage on KA CPU" begin
     @test_throws ArgumentError AMGOptions(galerkin_storage = :invalid)
     @test_throws ArgumentError AMGOptions(galerkin_storage = :sparsity)
@@ -316,6 +340,47 @@ end
 if Base.find_package("CUDA") !== nothing
     import CUDA
     if CUDA.functional()
+        @testset "SPAI0 subgroup sweeps on CUDA" begin
+            CUDA.allowscalar(false)
+            K = KAPreconditioners
+            backend = CUDA.CUDABackend()
+            for (n, band, T, I, block_size, lanes, workgroup, split) in (
+                    (259, 2, Float64, Int32, 128, 1, 32, false),
+                    (259, 7, Float32, Int32, 50, 8, 48, false),
+                    (259, 7, Float64, Int64, 128, 8, 128, false),
+                    (2305, 6, Float32, Int16, 128, 16, 128, false),
+                    (2305, 256, Float64, Int64, 128, 8, 128, true),
+                )
+                rows, cols, values = Int[], Int[], T[]
+                # Leave the first row empty and make the launch tail partial.
+                for i in 2:n, j in max(1, i - band):min(n, i + band)
+                    push!(rows, i)
+                    push!(cols, j)
+                    push!(values, i == j ? T(2) : -inv(T(2band + 1)))
+                end
+                host = sparse(rows, cols, values, n, n)
+                A = K.csr_matrix(host; backend, index_type = I, block_size, use_vendor_linalg = false)
+                state = K.setup_smoother(A, K.SPAI0())
+                @test (state.sweep.lanes, state.sweep.workgroup, state.sweep.split_zero) == (lanes, workgroup, split)
+                b = collect(range(T(1), T(2); length = n))
+                src = sin.(b)
+                bg, sg = CUDA.CuArray(b), CUDA.CuArray(src)
+                x, residual = similar(bg), similar(bg)
+                K.zero_smooth_residual!(x, residual, A, bg, state)
+                diagonal = Array(state.diagonal)
+                x_ref = diagonal .* b
+                @test Array(x) ≈ x_ref
+                @test Array(residual) ≈ b - host * x_ref
+                K.smooth_once_to!(x, sg, A, bg, state)
+                first_step = src + diagonal .* (b - host * src)
+                @test Array(x) ≈ first_step
+                second_step = first_step + diagonal .* (b - host * first_step)
+                @test Array(K.smooth_result!(copy(sg), A, bg, state, 2)) ≈ second_step
+            end
+        end
+        @testset "SPAI0 zero sweep on CUDA" begin
+            check_spai0_zero_sweep(CUDA.CUDABackend())
+        end
         @testset "PMIS symbolic AMG setup on CUDA" begin
             CUDA.allowscalar(false)
             backend = CUDA.CUDABackend()
