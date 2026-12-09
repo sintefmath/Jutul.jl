@@ -675,8 +675,9 @@ function _compute_q_3d(coords, face_nodes, outward_normals, volume)
         nfn = length(fn)
         normal = outward_normals[:, fi]
 
-        # Compute face integration: each basis function φ_i integrated over the face
-        # Using tessellation into triangles from face centroid
+        # Face centroid, the apex of the tessellation. The same tessellation the
+        # cell volume is built from, so the surface q integrates over and the
+        # volume it is divided by describe the same polyhedron.
         fc = zeros(3)
         for ni in fn
             fc .+= coords[:, ni]
@@ -685,29 +686,38 @@ function _compute_q_3d(coords, face_nodes, outward_normals, volume)
 
         for e in 1:nfn
             enext = e == nfn ? 1 : e + 1
-            # Compute integrals of φ for two sub-triangles associated with edge (e, enext)
-            # Sub-triangle 1: fc, coords[fn[e]], midpoint
-            # Sub-triangle 2: fc, midpoint, coords[fn[enext]]
             p1 = coords[:, fn[e]]
             p2 = coords[:, fn[enext]]
-            mid = (p1 .+ p2) ./ 2.0
 
-            # Triangle areas using cross product
-            # Triangle 1: fc, p1, mid
-            v1 = p1 .- fc
-            v2 = mid .- fc
-            area1 = norm(cross(v1, v2)) / 2.0
+            # Vector area of the sub-triangle (fc, p1, p2). A warped face has no
+            # single normal, so each triangle carries its own; using the nominal
+            # face normal for all of them is what breaks the consistency on a
+            # corner point grid. The nominal normal only fixes the orientation.
+            avec = cross(p1 .- fc, p2 .- fc) ./ 2.0
+            if dot(avec, normal) < 0.0
+                avec = -avec
+            end
 
-            # Triangle 2: fc, mid, p2
-            v1 = mid .- fc
-            v2 = p2 .- fc
-            area2 = norm(cross(v1, v2)) / 2.0
-
-            # φ_e is 1 at node e, 0 at others. Under tessellation, the integral
-            # of φ_e over its associated sub-triangles gives the area.
+            # Exact integral of the piecewise linear nodal basis over this
+            # triangle. phi_i is 1 at its own node, 0 at the other nodes of the
+            # face and 1/nfn at the centroid, and a linear function integrates to
+            # the area times the mean of its three vertex values. So the two
+            # corner nodes of the triangle get (1 + 1/nfn)/3 and every other node
+            # of the face gets (1/nfn)/3 through the centroid - that last term is
+            # the one the midpoint split dropped, and it is what makes the
+            # quadrature exact for linear integrands.
+            w_corner = (1.0 + 1.0 / nfn) / 3.0
+            w_other = (1.0 / nfn) / 3.0
             for d in 1:3
-                q[fn[e], d] += fac * area1 * normal[d]
-                q[fn[enext], d] += fac * area2 * normal[d]
+                contrib_corner = fac * w_corner * avec[d]
+                contrib_other = fac * w_other * avec[d]
+                for nj in fn
+                    if nj == fn[e] || nj == fn[enext]
+                        q[nj, d] += contrib_corner
+                    else
+                        q[nj, d] += contrib_other
+                    end
+                end
             end
         end
     end
