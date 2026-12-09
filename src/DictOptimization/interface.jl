@@ -311,7 +311,7 @@ function setup_optimization_functions(
     if strict_scale
         δ = ub .- lb
     else
-        offsets = problem.x_setup.offsets
+        offsets = problem.x_pos
         num_vars = length(offsets) - 1
         for varno in 1:num_vars
             start = offsets[varno]

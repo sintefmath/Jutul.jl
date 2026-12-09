@@ -421,6 +421,7 @@ function optimization_setup(dopt::DictParameters, prm = dopt.parameters; include
     scalers = get_scaler_for_vectorize_nested(dopt)
     base_limits = (min = Float64[], max = Float64[])
     if length(keys(lumping)) > 0 || length(keys(scalers)) > 0
+        x_pos = Int[1]
         off = x_setup.offsets
         x0_new = similar(x0, 0)
         pos = 0
@@ -455,7 +456,9 @@ function optimization_setup(dopt::DictParameters, prm = dopt.parameters; include
                     lims.max[index] = scale_max
                 end
             end
-            pos += length(x_sub)
+            nsub = length(x_sub)
+            pos += nsub
+            push!(x_pos, x_pos[end] + nsub)
         end
         x0 = x0_new
         old_keys = keys(x_setup)
@@ -471,12 +474,20 @@ function optimization_setup(dopt::DictParameters, prm = dopt.parameters; include
             limits = base_limits
         )
         @assert keys(x_setup) == old_keys "Keys changed during optimization setup: got $(keys(x_setup)), expected $old_keys"
+    else
+        x_pos = x_setup.offsets
     end
     if include_limits
         @assert length(lims.min) == length(lims.max) "Upper bound length ($(length(lims.max))) does not match lower bound length ($(length(lims.min)))."
         @assert length(lims.max) == length(x0) "Bound length ($(length(lims.max))) does not match parameter vector length ($(length(x0)))."
     end
-    return (x0 = x0, x_setup = x_setup, limits = lims)
+    @assert x_pos[end] == length(x0) + 1 "Mismatch in x0 vector and generated offsets."
+    return (
+        x0 = x0,           # Initial value after lumping etc
+        x_setup = x_setup, # Setup for raw serialization/vectorization
+        limits = lims,     # Limits
+        x_pos = x_pos      # Positions into x0 to distinguish variables after lumping etc
+    )
 end
 
 function setup_optimization_cache(

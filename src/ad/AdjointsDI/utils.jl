@@ -74,7 +74,6 @@ function setup_vectorize_nested!(
                 else
                     d = nothing
                     num = 1
-                    std = 0.0
                     minval = maxval = meanval = v
                 end
                 meta.statistics[name] = (
