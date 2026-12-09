@@ -265,11 +265,13 @@ function optimize_implementation(
         opt_fn = Jutul.LevenbergMarquardt.unit_box_lm
         strict_scale = true
     else
-        error("""
-        Unknown optimizer: $optimizer. Available options:\n
-        Quasi-Newton -> :lbfgs, :lbfgsb_qp, :lbfgsb (requires LBFGSB.jl to be imported))
-        Gauss-Newton -> :levenberg_marquardt (or alias :lm), :box_lm, :unit_box_lm
-        """)
+        error(
+            """
+            Unknown optimizer: $optimizer. Available options:\n
+            Quasi-Newton -> :lbfgs, :lbfgsb_qp, :lbfgsb (requires LBFGSB.jl to be imported))
+            Gauss-Newton -> :levenberg_marquardt (or alias :lm), :box_lm, :unit_box_lm
+            """
+        )
     end
 
     _, x, history = opt_fn(
@@ -405,6 +407,7 @@ function setup_optimization_functions(
         else
             ret = obj
         end
+        return ret
     end
     # Evaluate objective
     function f!(x)

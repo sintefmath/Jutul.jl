@@ -211,7 +211,7 @@ function store_solution_history!(adj_cache, f, g, prm, x, x_setup, result, solut
         else
             if g isa AbstractMatrix
                 # d/dx sum x^2 = 2 sum x
-                dg = sqrt(sum(abs2, 2*sum(g, dims = 2)))
+                dg = sqrt(sum(abs2, 2 * sum(g, dims = 2)))
             else
                 dg = sqrt(sum(abs2, g))
             end
