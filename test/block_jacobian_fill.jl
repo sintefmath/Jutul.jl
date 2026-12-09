@@ -53,3 +53,33 @@ using KernelAbstractions: CPU
         @test residual == [10.75 15.5; 11.5 16.0; 12.25 16.5]
     end
 end
+
+@testset "Reset Jacobian blocks without an equation assignment" begin
+    grid = CartesianMesh((2, 1))
+    equation = Jutul.ConservationLaw(Jutul.TwoPointPotentialFlowHardCoded(grid))
+    for adjoint in (false, true)
+        layout = Jutul.BlockMajorLayout(adjoint)
+        context = DefaultContext(; matrix_layout = layout)
+        ka_context = KernelAbstractionsContext(CPU(); matrix_layout = layout)
+        accumulation = CompactAutoDiffCache(2, 2, 2; context)
+        accumulation.jacobian_positions.first_positions .= [1 13]
+        flux = CompactAutoDiffCache(2, 2, 2; context)
+        flux.jacobian_positions.first_positions .= [5 0]
+        eq_storage = Jutul.ConservationLawTPFAStorage(
+            accumulation, :TotalMasses, flux, nothing, nothing, nothing
+        )
+        storage = (A = (equations = (balance = eq_storage,),),)
+        model = (A = (equations = (balance = equation,),),)
+
+        old_block = Jutul.SMatrix{2, 2}(1.0, 2.0, 3.0, 4.0)
+        blocks = fill(old_block, 4)
+        jac = Jutul.StaticSparsityMatrixCSR(blocks, [1, 2, 1, 2], [1, 3, 5], 2, 2, CPU())
+        r, dx = zeros(4), zeros(4)
+        system = LinearizedSystem(jac, r, dx, reinterpret(Float64, blocks), r, dx, layout)
+
+        positions = Jutul.KernelExecution.jacobian_reset_positions(storage, model, [:A], system, ka_context)
+        @test positions == [3]
+        Jutul.reset_jacobian_entries!(system, positions, ka_context)
+        @test blocks == [old_block, old_block, zero(old_block), old_block]
+    end
+end

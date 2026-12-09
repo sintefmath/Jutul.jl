@@ -1320,7 +1320,8 @@ function transfer_multimodel_to_backend(
     align_cross_terms_to_linearized_system!(storage_setup, model_setup)
 
     model = Adapt.adapt(ctx, model_setup)
-    lsys = Adapt.adapt(linear_solver_context(ctx), storage_setup.LinearizedSystem)
+    linear_ctx = linear_solver_context(ctx)
+    lsys = Adapt.adapt(linear_ctx, storage_setup.LinearizedSystem)
     converted = OrderedDict{Symbol, Any}()
 
     ignored = (
@@ -1335,6 +1336,9 @@ function transfer_multimodel_to_backend(
         end
         converted[key] = adapt_backend_value(ctx, value)
     end
+    converted[:jacobian_reset_positions] = setup_jacobian_reset_positions(
+        storage_setup, model_setup, linear_ctx
+    )
 
     state = JutulStorage()
     state0 = JutulStorage()
@@ -1403,6 +1407,62 @@ function transfer_multimodel_to_backend(
     end
     synchronize(ctx)
     return Simulator(sim.executor, model, storage)
+end
+
+function setup_jacobian_reset_positions(storage, model, context)
+    lsys = storage.LinearizedSystem
+    model_keys = collect(submodels_symbols(model))
+    if lsys isa LinearizedSystem
+        return jacobian_reset_positions(storage, model, model_keys, lsys, context)
+    end
+    positions = map(axes(lsys.subsystems, 1)) do group
+        group_keys = model_keys[model.groups .== group]
+        jacobian_reset_positions(storage, model, group_keys, lsys[group, group], context)
+    end
+    return all(isnothing, positions) ? nothing : positions
+end
+
+function jacobian_reset_positions(storage, model, model_keys, lsys, context)
+    blocks = nonzeros(lsys.jac)
+    eltype(blocks) <: StaticArrays.StaticMatrix || return nothing
+    block_shape = size(eltype(blocks))
+    needs_reset = trues(length(blocks))
+    for key in model_keys
+        for (name, equation) in pairs(model[key].equations)
+            eq_storage = storage[key].equations[name]
+            if !(equation isa ConservationLaw{<:Any, <:TwoPointPotentialFlowHardCoded}) ||
+                    !(eq_storage isa ConservationLawTPFAStorage) ||
+                    !(eq_storage.half_face_flux_cells isa CompactAutoDiffCache) ||
+                    !isnothing(eq_storage.half_face_flux_faces)
+                return nothing
+            end
+            # The accumulation and cell flux assembly assign entire blocks.
+            # Cross terms are added afterwards, so clear any unassigned blocks.
+            accumulation = eq_storage.accumulation.jacobian_positions
+            flux = eq_storage.half_face_flux_cells.jacobian_positions
+            mark_assigned_jacobian_blocks!(needs_reset, accumulation, block_shape) || return nothing
+            mark_assigned_jacobian_blocks!(needs_reset, flux, block_shape) || return nothing
+        end
+    end
+    all(needs_reset) && return nothing
+    return Adapt.adapt(context, findall(needs_reset))
+end
+
+mark_assigned_jacobian_blocks!(needs_reset, positions, block_shape) = false
+
+function mark_assigned_jacobian_blocks!(
+        needs_reset, positions::Jutul.BlockJacobianPositions{I, Ne, Np}, block_shape
+    ) where {I, Ne, Np}
+    (Ne, Np) == block_shape || return false
+    for position in positions.first_positions
+        if position > 0
+            block, offset = divrem(position - 1, Ne * Np)
+            if iszero(offset)
+                needs_reset[block + 1] = false
+            end
+        end
+    end
+    return true
 end
 
 function transfer_adjoint_simulator(simulator, execution_model::KASimulationModel)

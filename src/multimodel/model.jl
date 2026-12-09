@@ -1088,7 +1088,14 @@ function update_linearized_system!(
         sources = submodels_symbols(model),
         kwarg...
     )
-    zero_jacobian_entries!(model, storage, executor)
+    reset_positions = get(storage, :jacobian_reset_positions, nothing)
+    model_keys = submodels_symbols(model)
+    if isnothing(reset_positions) || !(executor isa DefaultExecutor) ||
+            !isempty(kwarg) || targets != model_keys || sources != model_keys
+        zero_jacobian_entries!(model, storage, executor)
+    else
+        reset_jacobian_entries!(storage.LinearizedSystem, reset_positions, model.context)
+    end
     @assert equation_offset == 0 "The multimodel version assumes equation_offset == 0, was $equation_offset"
     # Update diagonal blocks (model with respect to itself)
     @tic "models" update_diagonal_blocks!(storage, model, targets; kwarg...)
