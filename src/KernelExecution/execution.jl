@@ -1320,13 +1320,14 @@ function transfer_multimodel_to_backend(
     align_cross_terms_to_linearized_system!(storage_setup, model_setup)
 
     model = Adapt.adapt(ctx, model_setup)
-    lsys = Adapt.adapt(linear_solver_context(ctx), storage_setup.LinearizedSystem)
+    linear_ctx = linear_solver_context(ctx)
+    lsys = Adapt.adapt(linear_ctx, storage_setup.LinearizedSystem)
     converted = OrderedDict{Symbol, Any}()
 
     ignored = (
         :state, :state0, :LinearizedSystem, :cross_terms,
         :cross_term_targets_no_symmetry, :cross_term_targets_with_symmetry,
-        :multi_model_maps, :eq_maps,
+        :multi_model_maps, :eq_maps, :jacobian_reset_positions,
     )
     model_keys = submodels_symbols(model_cpu)
     for (key, value) in pairs(data(storage_setup))
@@ -1335,6 +1336,9 @@ function transfer_multimodel_to_backend(
         end
         converted[key] = adapt_backend_value(ctx, value)
     end
+    converted[:jacobian_reset_positions] = setup_jacobian_reset_positions(
+        storage_setup, model_setup, linear_ctx
+    )
 
     state = JutulStorage()
     state0 = JutulStorage()
@@ -1403,6 +1407,36 @@ function transfer_multimodel_to_backend(
     end
     synchronize(ctx)
     return Simulator(sim.executor, model, storage)
+end
+
+function setup_jacobian_reset_positions(storage, model, context)
+    blocks = Jutul.jacobian_subsystems(storage.LinearizedSystem)
+    positions = IdDict(block.jac_buffer => Int[] for block in blocks)
+    for (pair, term) in zip(model.cross_terms, storage.cross_terms)
+        collect_cross_term_positions!(positions, storage, model, pair, term, pair.source, pair.target)
+        if Jutul.has_symmetry(pair)
+            collect_cross_term_positions!(positions, storage, model, pair, term, pair.target, pair.source)
+        end
+    end
+    return map(blocks) do block
+        Adapt.adapt(context, sort!(unique!(positions[block.jac_buffer])))
+    end
+end
+
+function collect_cross_term_positions!(positions, storage, model, pair, term, source, target)
+    _, _, _, target_caches, source_alignment, _ = Jutul.source_impact_for_pair(pair, term, target)
+    diagonal = Jutul.get_linearized_system_submodel(storage, model, target)
+    offdiagonal = Jutul.get_linearized_system_model_pair(storage, model, source, target)
+    # Equation assembly initializes its own entries. Clear the cross-term
+    # entries before equations are assembled so overlapping writes are safe.
+    for (entity, cache) in pairs(target_caches)
+        entity == :numeric && continue
+        append!(positions[diagonal.jac_buffer], (i for i in cache.jacobian_positions if i > 0))
+    end
+    for alignment in values(source_alignment)
+        append!(positions[offdiagonal.jac_buffer], (i for i in alignment if i > 0))
+    end
+    return nothing
 end
 
 function transfer_adjoint_simulator(simulator, execution_model::KASimulationModel)

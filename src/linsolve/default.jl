@@ -175,6 +175,24 @@ function zero_jacobian_entries!(nzval)
     return nzval
 end
 
+jacobian_subsystems(sys::MultiLinearizedSystem) = sys.subsystems
+jacobian_subsystems(sys::LinearizedSystem) = (sys,)
+
+function reset_jacobian_entries!(sys, positions, context)
+    for (block, indices) in zip(jacobian_subsystems(sys), positions)
+        reset_jacobian_entries!(block.jac_buffer, indices, context)
+    end
+    return sys
+end
+
+function reset_jacobian_entries!(nzval::AbstractArray, positions, context)
+    z = zero(eltype(nzval))
+    threaded_loop(length(positions), context; do_wait = false) do i
+        @inbounds nzval[positions[i]] = z
+    end
+    return nzval
+end
+
 function build_jacobian(sparse_arg, context, layout_row, layout_col = layout_row)
     # @assert sparse_arg.layout == layout
     I, J, n, m = ijnm(sparse_arg)

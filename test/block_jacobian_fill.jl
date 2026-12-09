@@ -53,3 +53,39 @@ using KernelAbstractions: CPU
         @test residual == [10.75 15.5; 11.5 16.0; 12.25 16.5]
     end
 end
+
+@testset "Reset cross-term Jacobian entries" begin
+    for groups in (nothing, [1, 2, 3]), adjoint in (false, true)
+        layout = EquationMajorLayout(adjoint)
+        context = ParallelCSRContext(; matrix_layout = layout)
+        scalar_model() = SimulationModel(ScalarTestDomain(), ScalarTestSystem(); context)
+        model = MultiModel((A = scalar_model(), B = scalar_model(), C = scalar_model()); groups, context)
+        for _ in 1:2
+            add_cross_term!(model, ScalarTestCrossTerm(); target = :A, source = :B, equation = :test_equation)
+        end
+        state0 = setup_state(model; A = Dict(:XVar => 2.0), B = Dict(:XVar => -1.0), C = Dict(:XVar => 3.0))
+        sim = transfer_to_backend(Simulator(model; state0), CPU())
+        storage, model = sim.storage, sim.model
+        lsys = storage.LinearizedSystem
+        positions = storage.jacobian_reset_positions
+        buffers = map(block -> block.jac_buffer, Jutul.jacobian_subsystems(lsys))
+        @test sum(length, positions) == 4
+        for buffer in buffers
+            fill!(buffer, 17.0)
+        end
+        Jutul.reset_jacobian_entries!(lsys, positions, model.context)
+        @test sort(vcat(buffers...)) == [0, 0, 0, 0, 17]
+
+        Jutul.update_state_dependents!(storage, model, 1.0, setup_forces(model))
+        Jutul.data(storage)[:jacobian_reset_positions] = nothing
+        Jutul.update_linearized_system!(storage, model)
+        reference, residual = map(copy, buffers), copy(lsys.r_buffer)
+        for buffer in buffers
+            fill!(buffer, 17.0)
+        end
+        Jutul.data(storage)[:jacobian_reset_positions] = positions
+        Jutul.update_linearized_system!(storage, model)
+        @test buffers == reference
+        @test lsys.r_buffer == residual
+    end
+end
