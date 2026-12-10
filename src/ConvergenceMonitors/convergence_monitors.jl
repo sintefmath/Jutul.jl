@@ -4,11 +4,11 @@
 Classify the current iterate for each measure as good (1), ok (0), or bad (-1).
 With the lower and upper bounds θₗ = max(θ_target, θ_fast) and
 θᵤ = max(θ_target, θ_slow), a measure is good if θ ≤ θₗ, ok if θₗ < θ ≤ θᵤ, and
-bad if θ > θᵤ. The status is then adjusted in the following order:
-converged measures (distance ≤ 1) are set to good, good measures that are
-oscillating are lowered by one, and if `N_left = (N, N_max)` is given, measures
-with θₗ < θ ≤ θᵤ and an estimated number of iterations left `N` exceeding
-`N_max` are lowered by one.
+bad if θ > θᵤ. The status is then adjusted as follows: good measures that are
+oscillating are lowered to ok, and if `N_left = (N, N_max)` is given, ok
+measures with an estimated number of iterations left `N` exceeding `N_max` are
+lowered to bad. Finally, converged measures (distance ≤ 1) are classified as
+good, regardless of their contraction factor and of these adjustments.
 """
 function classify_iterate(
         distance, theta, theta_target, theta_slow, theta_fast;
@@ -31,14 +31,14 @@ function classify_iterate(
     status[fast] .= 1
     status[ok] .= 0
     status[slow] .= -1
-    # All converged measures should be at least be classified as ok
-    status[conv] .= 1
     # Oscillating measures should be at most be classified as ok
-    fast = status .== 1
     status[fast .&& oscillation] .-= 1
     # If approximated number of iterations left is larger than prescribed max,
-    # the corresponding measure shold be classified as bad
+    # the corresponding measure should be classified as bad
     status[ok .&& .!its_ok] .-= 1
+    # Converged measures are always classified as good, regardless of the
+    # downgrades above
+    status[conv] .= 1
 
     @assert all(s -> -1 <= s <= 1, status)
 
