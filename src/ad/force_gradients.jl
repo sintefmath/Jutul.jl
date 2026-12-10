@@ -40,9 +40,9 @@ end
 
 function vectorize_forces!(v, model, config, forces; update_config = false)
     (; meta, lengths, offsets, targets) = config
-    lpos = 1
     offset = 0
-    for (k, force) in pairs(forces)
+    # lengths has an entry for every force, zero for those not vectorized
+    for (i, (k, force)) in enumerate(pairs(forces))
         target = targets[k]
         if isnothing(target)
             continue
@@ -50,7 +50,7 @@ function vectorize_forces!(v, model, config, forces; update_config = false)
         if isnothing(force)
             continue
         end
-        n_f = lengths[lpos]
+        n_f = lengths[i]
         v_f = view(v, (offset + 1):(offset + n_f))
         m = vectorize_force!(v_f, model, force, k, target)
         # Update global offset here.
@@ -64,7 +64,6 @@ function vectorize_forces!(v, model, config, forces; update_config = false)
             @assert offsets[end] == offsets[end - 1] + n_f
             meta[k] = m
         end
-        lpos += 1
         offset += n_f
     end
     return offset
@@ -118,8 +117,7 @@ function devectorize_forces(forces, model, X, config; offset = 0)
     new_forces = OrderedDict{Symbol, Any}()
     lengths = config.lengths
     offset = 0
-    ix = 1
-    for (k, v) in pairs(forces)
+    for (i, (k, v)) in enumerate(pairs(forces))
         target = config.targets[k]
         if isnothing(target)
             # Unset forces (nothing) are passed on as they are
@@ -129,11 +127,10 @@ function devectorize_forces(forces, model, X, config; offset = 0)
         if isnothing(v)
             continue
         end
-        n_i = lengths[ix]
+        n_i = lengths[i]
         X_i = view(X, (offset + 1):(offset + n_i))
         new_forces[k] = devectorize_force(v, model, X_i, config.meta[k], k, target)
         offset += n_i
-        ix += 1
     end
     return setup_forces(model; new_forces...)
 end

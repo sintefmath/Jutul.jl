@@ -78,3 +78,28 @@ end
     end
     @test gradient ≈ numerical rtol = 1.0e-6
 end
+
+# A model with two forces, so that a force to vectorize can follow one that is
+# not vectorized
+struct TwoForceTestSystem <: Jutul.JutulSystem end
+
+function Jutul.setup_forces(model::SimulationModel{<:Any, TwoForceTestSystem}; a = nothing, b = nothing)
+    return (a = a, b = b)
+end
+
+@testset "Force vectorization after a force that is not vectorized" begin
+    model = SimulationModel(CartesianMesh((1,)), TwoForceTestSystem())
+    b = AdjointTestForce(3.0)
+    # Force a is either not set, or set but not a target. It is a vector, as
+    # devectorize_forces copies forces that are not targets.
+    for (a, a_target) in ((nothing, :all), ([AdjointTestForce(2.0)], nothing))
+        forces = setup_forces(model; a, b)
+        targets = Dict(:a => a_target, :b => :all)
+        X, config = Jutul.vectorize_forces(forces, model, targets)
+        @test config.lengths == [0, 1]
+        @test X == [3.0]
+        new_forces = Jutul.devectorize_forces(forces, model, [4.0], config)
+        @test isequal(new_forces.a, a)
+        @test new_forces.b.value == 4.0
+    end
+end
