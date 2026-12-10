@@ -6,15 +6,28 @@ aborts the timestep if convergence is too slow. See
 `Jutul.cutting_criterion(::ConvergenceMonitorCuttingCriterion, ...)` for
 details. Usually set up with `set_convergence_monitor_cutting_criterion!`.
 
+Each iterate, with zero-based index j (j = 0 is the initial guess of the
+ministep), is classified per measure as good, ok or bad (see `analyze_step` and
+`classify_iterate`). The contraction factor θ estimated from the last
+`memory + 1` iterates is compared to the target contraction factor θ_target,
+which is the contraction needed to converge from iterate j - 1 in
+max(N - j + 1, B) iterations, where N = `iteration_target` and
+B = `iteration_buffer`. A measure is good if θ ≤ max(θ_target, `fast`), ok if
+θ ≤ max(θ_target, `slow`), and bad otherwise. Good measures that oscillate are
+lowered to ok, ok measures that are estimated to need more than
+`max_iterations_left` further iterations are lowered to bad, and converged
+measures are always good. The violation counter is increased by one for bad
+and decreased by one for good iterates (see `update_violation_count!`).
+
 # Keyword arguments
 - `distance_function_args = NamedTuple()`: keyword arguments passed to `compute_distance`.
 - `strategy = :per_measure`: count violations per measure (`:per_measure`), for all measures at once (`:overall`), or per measure with the sum compared to the limit (`:total`).
 - `memory = 1`: number of previous iterates used to estimate the contraction factor.
-- `iteration_target = 8`: target number of nonlinear iterations for the timestep.
-- `iteration_buffer = 2`: lower bound on the number of remaining iterations used for the target contraction factor.
-- `iteration_margin = 2`: margin subtracted from the remaining iterations, max(N - k + 1 - margin, buffer).
+- `iteration_target = 8`: target number of nonlinear iterations for the timestep, N above.
+- `iteration_buffer = 2`: lower bound B on the number of remaining iterations used for the target contraction factor.
 - `max_iterations_left = 2*iteration_target`: maximum estimated number of iterations left for an iterate to be classified as ok.
 - `slow = 0.9`, `fast = 0.1`: bounds on the contraction factor for slow and fast convergence.
+- `oscillation_tol = 1e-6`: absolute tolerance on the distances for detecting oscillations (see `oscillation`).
 - `num_violations_cut = 3`: the timestep is aborted if the number of violations exceeds this limit.
 """
 @kwdef mutable struct ConvergenceMonitorCuttingCriterion
@@ -31,9 +44,7 @@ details. Usually set up with `set_convergence_monitor_cutting_criterion!`.
     iteration_target = 8
     # Lower bound on the number of remaining iterations used for the target
     # contraction factor
-    iteration_buffer = 2
-    # Margin subtracted from the remaining iterations, N - k + 1 - margin
-    iteration_margin = 2
+    iteration_buffer = DEFAULT_ITERATION_BUFFER
     # Max number of estimated iterations left for iterate to be classified as ok
     max_iterations_left = 2 * iteration_target
     # Contraction factor parameters
@@ -178,7 +189,7 @@ function analyze_step(distances, cc::ConvergenceMonitorCuttingCriterion)
 
     return analyze_step(
         distances, cc.memory, cc.iteration_target, cc.iteration_buffer, cc.fast, cc.slow, cc.max_iterations_left;
-        its_margin = cc.iteration_margin, oscillation_tol = cc.oscillation_tol
+        oscillation_tol = cc.oscillation_tol
     )
 
 end

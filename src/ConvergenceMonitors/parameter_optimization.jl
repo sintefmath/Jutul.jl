@@ -190,7 +190,7 @@ parameter values in `parameters`, e.g.,
 
 Valid parameters are `num_violations_cut` and the keyword arguments of
 `analyze_convergence` (`memory`, `target_its`, `iteration_buffer`,
-`iteration_margin`, `max_iterations_left`, `theta_fast`, `theta_slow`,
+`max_iterations_left`, `theta_fast`, `theta_slow`, `oscillation_tol`,
 `strategy`). Parameters that are not varied can be fixed with `kwargs`, and
 `target_its` should match the target of the `IterationTimestepSelector` used
 in the simulation. The distance from convergence is computed with
