@@ -114,7 +114,7 @@ is then classified using `classify_iterate`, with `N_max` as the maximum
 estimated number of iterations left for an ok iterate. For the first iterate,
 θ and θ_target are NaN and the status is ok.
 """
-function analyze_step(distances, memory, its_target, its_buffer, theta_fast, theta_slow, N_max; its_margin = 2)
+function analyze_step(distances, memory, its_target, its_buffer, theta_fast, theta_slow, N_max; its_margin = 2, oscillation_tol = DEFAULT_OSCILLATION_TOL)
 
     # Shorthand notation
     θf, θs = theta_fast, theta_slow
@@ -134,7 +134,7 @@ function analyze_step(distances, memory, its_target, its_buffer, theta_fast, the
     δ = @view distances[max(k - memory, 1):k, :]
     θ, N, θt = compute_contraction_factor(δ, N_target)
     # Check for oscillations
-    osc = oscillation(@view distances[max(k - 2, 1):k, :])
+    osc = oscillation(view(distances, max(k - 2, 1):k, :), oscillation_tol)
     # Classify iterates
     status = classify_iterate(
         δ[end, :], θ, θt, θs, θf;
@@ -164,6 +164,7 @@ function analyze_convergence(
         max_iterations_left = 2 * target_its,
         theta_fast = 0.1,
         theta_slow = 0.9,
+        oscillation_tol = DEFAULT_OSCILLATION_TOL,
         strategy = :per_measure
     )
 
@@ -186,7 +187,8 @@ function analyze_convergence(
             θf,
             θs,
             max_iterations_left;
-            its_margin = iteration_margin
+            its_margin = iteration_margin,
+            oscillation_tol = oscillation_tol
         )
         update_violation_count!(Nv_k, view(status, k, :); strategy = strategy)
         Nv[k, :] .= Nv_k
