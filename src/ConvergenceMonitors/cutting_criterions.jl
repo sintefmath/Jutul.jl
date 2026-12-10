@@ -20,16 +20,16 @@ measures are always good. The violation counter is increased by one for bad
 and decreased by one for good iterates (see `update_violation_count!`).
 
 # Violation counting strategies
-With ``N_c`` = `num_violations_cut`, the counters are bounded below by zero and reset
+With N_c = `num_violations_cut`, the counters are bounded below by zero and reset
 at the start of each ministep:
 - `:per_measure`: one counter per measure, increased by one if the measure is
   bad and decreased by one if it is good. The timestep is cut if any counter
-  exceeds ``N_c``.
+  exceeds N_c.
 - `:sum`: counters as for `:per_measure`, but the timestep is cut if the sum of
-  the counters exceeds ``N_c``.
+  the counters exceeds N_c.
 - `:global`: a single counter for all measures, increased by one if any measure
   is bad and decreased by one only if all measures are good. The timestep is
-  cut if the counter exceeds ``N_c``. The counter is stored once per measure,
+  cut if the counter exceeds N_c. The counter is stored once per measure,
   with identical values.
 
 # Keyword arguments

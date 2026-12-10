@@ -133,6 +133,19 @@ end
         d, = CM.compute_distance(mock_errors([10.0, 4.0]); pools = :all, pooling_norm = 1)
         @test d == [13.0]
     end
+    @testset "distances below one are rejected" begin
+        # Custom distance functions must not return distances below one
+        @test_throws ArgumentError CM.compute_distance(mock_errors([10.0, 0.5]); distance_function = identity)
+        @test_throws "got 0.5" CM.compute_distance(mock_errors([10.0, 0.5]); distance_function = identity)
+        @test_throws ArgumentError CM.compute_distance(mock_errors([10.0]); distance_function = v -> 0.0)
+        @test_throws ArgumentError CM.analyze_convergence([2.0 1.0; 1.5 0.9])
+        # Distances of exactly one and non-finite distances are accepted
+        @test CM.check_distances([1.0, 2.0, Inf, NaN]) === nothing
+        cm = CM.analyze_convergence(reshape([10.0, Inf], :, 1))
+        @test cm[:status][2] == -1
+        cm = CM.analyze_convergence(reshape([10.0, NaN], :, 1))
+        @test cm[:status][2] == 0
+    end
     @testset "cutting criterion" begin
         # Setup from the timestep selector, or the default target
         cfg = Dict{Symbol, Any}(:timestep_selectors => [IterationTimestepSelector(6)])

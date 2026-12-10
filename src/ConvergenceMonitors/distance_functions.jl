@@ -4,8 +4,9 @@
 Compute the distance from convergence for a nonlinear iteration report (the
 `:errors` entry of a step report). The residual measures in the report, scaled
 by their tolerances, are flattened into a vector and passed to
-`distance_function`. A distance of one or less means that the corresponding
-measure has converged.
+`distance_function`. A distance of one means that the corresponding measure has
+converged. The distance function must return values of at least one, otherwise
+an `ArgumentError` is thrown (see `check_distances`).
 
 If `pools` is given, the distances are pooled into one distance per pool using
 the `pooling_norm`-norm of the excess distance (see `pool_distances`). Pools can
@@ -31,6 +32,7 @@ function compute_distance(
     measures = residual_measures(report)
     m, names = flatten_dict(measures)
     δ = distance_function(m)
+    check_distances(δ)
     if !isnothing(pools)
         @assert length(δ) == length(m) "Pooling is only supported if number of distances equals number of residual measures"
         δ, names = pool_distances(δ, names, pools, pooling_norm; pooling_args...)
@@ -38,6 +40,25 @@ function compute_distance(
     δ = δ isa Number ? [δ] : δ
 
     return δ, names
+
+end
+
+"""
+    check_distances(δ)
+
+Check that the distances from convergence are at least one, which the
+convergence monitor relies on: one means converged, and the contraction
+factor analysis takes logarithms of the distances. Throws an `ArgumentError`
+otherwise. Non-finite distances (from non-finite residuals) are not rejected,
+since these are handled as a failure by the simulator.
+"""
+function check_distances(δ)
+
+    if any(<(1), δ)
+        δ_min = minimum(d for d in δ if d < 1)
+        throw(ArgumentError("Distances from convergence must be at least one (one means converged), got $δ_min. Check the distance function, e.g., use the default v -> max.(v, 1.0)."))
+    end
+    return nothing
 
 end
 
