@@ -94,13 +94,13 @@ end
 Compute the number of violations after each iteration of a distance history
 (one row per iteration, one column per measure) that is compared to
 `num_violations_cut` by the `ConvergenceMonitorCuttingCriterion`, i.e., the
-maximum over the measures, or the sum for `strategy = :total`. The remaining
+maximum over the measures, or the sum for `strategy = :sum`. The remaining
 keyword arguments are passed to `analyze_convergence`.
 """
 function violation_count(distance; num_violations_cut = 3, strategy = :per_measure, kwargs...)
 
     Nv = analyze_convergence(distance; strategy = strategy, kwargs...)[:num_violations]
-    if strategy == :total
+    if strategy == :sum
         return vec(sum(Nv, dims = 2))
     else
         return vec(maximum(Nv, dims = 2))

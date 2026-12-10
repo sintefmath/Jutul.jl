@@ -67,7 +67,7 @@ end
         s = CM.classify_iterate(d, θ, fill(0.5, 5), 0.99, 0.1; N_left = (fill(10.0, 5), 5))
         @test s[2] == -1
         @test CM.count_violations([-1 1; -1 -1; 1 -1]) == [1 0; 2 1; 1 2]
-        @test CM.count_violations([-1 1; -1 -1; 1 1]; strategy = :overall) == [1, 2, 1]
+        @test CM.count_violations([-1 1; -1 -1; 1 1]; strategy = :global) == [1, 2, 1]
         @test_throws ErrorException CM.update_violation_count!([0], [1]; strategy = :foo)
     end
     @testset "converged measures are never downgraded" begin
@@ -159,12 +159,12 @@ end
         # The history is reset at the first iteration of a new ministep
         cut, _ = run_cutting_criterion(cc, stagnating)
         @test cut == 3
-        # With the total strategy, the sum of the violations is compared to the limit
-        cc = CM.ConvergenceMonitorCuttingCriterion(iteration_target = 6, num_violations_cut = 1, strategy = :total)
+        # With the :sum strategy, the sum of the violations is compared to the limit
+        cc = CM.ConvergenceMonitorCuttingCriterion(iteration_target = 6, num_violations_cut = 1, strategy = :sum)
         @test first(run_cutting_criterion(cc, stagnating)) == 2
-        # With the overall strategy, all counters follow the worst measure
+        # With the :global strategy, all counters follow the worst measure
         mixed = [[r, f] for (r, f) in zip((1.0e3, 9.0e2, 8.0e2, 7.0e2), (1.0e3, 1.0e1, 1.0, 1.0))]
-        cc = CM.ConvergenceMonitorCuttingCriterion(iteration_target = 6, num_violations_cut = 1, strategy = :overall)
+        cc = CM.ConvergenceMonitorCuttingCriterion(iteration_target = 6, num_violations_cut = 1, strategy = :global)
         @test first(run_cutting_criterion(cc, mixed)) == 3
         @test cc.history[:num_violations][2, :] == [1, 1]
         cc = CM.ConvergenceMonitorCuttingCriterion(iteration_target = 6, num_violations_cut = 1)
@@ -180,7 +180,7 @@ end
         @test_throws ErrorException run_cutting_criterion(cc, stagnating)
         # Printing of the convergence status for all strategies and statuses
         oscillating = [[r, r] for r in (1.0e3, 1.0e2, 1.0e3, 1.0e1, 1.0e1, 1.0)]
-        for strategy in (:per_measure, :overall, :total), res in (stagnating, converging, oscillating)
+        for strategy in (:per_measure, :global, :sum), res in (stagnating, converging, oscillating)
             cc = CM.ConvergenceMonitorCuttingCriterion(iteration_target = 6, num_violations_cut = 10, strategy = strategy)
             redirect_stdout(devnull) do
                 run_cutting_criterion(cc, res; info_level = 2)

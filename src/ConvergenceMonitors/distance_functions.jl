@@ -10,8 +10,12 @@ measure has converged.
 If `pools` is given, the distances are pooled into one distance per pool using
 the `pooling_norm`-norm of the excess distance (see `pool_distances`). Pools can
 be given as a vector of index vectors, a vector of strings or regexes matched
-against the measure names, or `:all` to pool all measures into one. Additional
-keyword arguments to `pool_distances` can be passed through `pooling_args`.
+against the measure names, or `:all` to pool all measures into one. Note that
+`:all` selects the measures to pool, not how they are combined: with the
+default `pooling_norm = Inf` and distance function, `pools = :all` gives a
+single distance equal to the maximum distance over all measures, while other
+norms give other combinations. Additional keyword arguments to
+`pool_distances` can be passed through `pooling_args`.
 
 Returns the distances and the names of the residual measures or pools.
 """
@@ -44,7 +48,10 @@ Pool the distances `d` into one distance per pool. The pooled distance is
 `norm(max.(d[pool] .- 1, 0), p) + 1`, so that a pool has converged (distance
 one) if and only if all its members have converged. Pools can be given as a
 vector of index vectors, a vector of strings or regexes matched against `names`
-(using the keyword argument `search_fn`, defaulting to `contains`), or `:all`.
+(using the keyword argument `search_fn`, defaulting to `contains`), or `:all`
+for a single pool named `AllMeasures`. With p = Inf and distances of at least
+one (as with the default distance function), the pooled distance is the
+maximum distance in the pool.
 If `check_coverage` is true, the pools must cover all measures. The pools are
 named by `pool_names` if given, otherwise by the names of their members.
 """

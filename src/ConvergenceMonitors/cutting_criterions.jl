@@ -19,9 +19,22 @@ lowered to ok, ok measures that are estimated to need more than
 measures are always good. The violation counter is increased by one for bad
 and decreased by one for good iterates (see `update_violation_count!`).
 
+# Violation counting strategies
+With C = `num_violations_cut`, the counters are bounded below by zero and reset
+at the start of each ministep:
+- `:per_measure`: one counter per measure, increased by one if the measure is
+  bad and decreased by one if it is good. The timestep is cut if any counter
+  exceeds C.
+- `:sum`: counters as for `:per_measure`, but the timestep is cut if the sum of
+  the counters exceeds C.
+- `:global`: a single counter for all measures, increased by one if any measure
+  is bad and decreased by one only if all measures are good. The timestep is
+  cut if the counter exceeds C. The counter is stored once per measure, with
+  identical values.
+
 # Keyword arguments
 - `distance_function_args = NamedTuple()`: keyword arguments passed to `compute_distance`.
-- `strategy = :per_measure`: count violations per measure (`:per_measure`), for all measures at once (`:overall`), or per measure with the sum compared to the limit (`:total`).
+- `strategy = :per_measure`: violation counting strategy, `:per_measure`, `:sum` or `:global` (see above).
 - `memory = 1`: number of previous iterates used to estimate the contraction factor.
 - `iteration_target = 8`: target number of nonlinear iterations for the timestep, N above.
 - `iteration_buffer = 2`: lower bound B on the number of remaining iterations used for the target contraction factor.
@@ -34,7 +47,7 @@ and decreased by one for good iterates (see `update_violation_count!`).
 
     # Keyword arguments to compute the distance from convergence
     distance_function_args = NamedTuple()
-    # Count violations per residual measure, overall, or total
+    # Violation counting strategy (:per_measure, :sum or :global)
     strategy = :per_measure
     # Dict for storing convergence monitor history for the current ministep
     history = nothing
@@ -166,9 +179,9 @@ function Jutul.cutting_criterion(cc::ConvergenceMonitorCuttingCriterion, sim, dt
     cc.history[:num_violations][it, :] .= cc.num_violations
     # Check if the number of violations exceeds the limit, in which case the
     # timestep should be aborted
-    if cc.strategy in (:per_measure, :overall)
+    if cc.strategy in (:per_measure, :global)
         early_cut = any(cc.num_violations .> cc.num_violations_cut)
-    elseif cc.strategy == :total
+    elseif cc.strategy == :sum
         early_cut = sum(cc.num_violations) > cc.num_violations_cut
     else
         error("Unknown strategy: $(cc.strategy)")
@@ -290,11 +303,11 @@ function print_convergence_status(cc::ConvergenceMonitorCuttingCriterion, it, na
     # Determine overall status
     if it == 1
         status_it = 2
-    elseif cc.strategy in (:per_measure, :overall)
+    elseif cc.strategy in (:per_measure, :global)
         dnv = maximum(Nv) - maximum(Nv0)
         status_it = (dnv < 0) - (dnv > 0)
         status_it = maximum(Nv) == 0 ? 1 : status_it
-    elseif cc.strategy == :total
+    elseif cc.strategy == :sum
         dnv = sum(Nv) - sum(Nv0)
         status_it = (dnv < 0) - (dnv > 0)
     end
@@ -320,7 +333,7 @@ function print_convergence_status(cc::ConvergenceMonitorCuttingCriterion, it, na
     status_str = [:divergent, :acceptable, :good, :nothing]
     msg = "(It. $(it - 1)): "
     msg *= "status = $(status_str[Int(status_it + 2)]), "
-    nv = cc.strategy == :total ? sum(Nv) : maximum(Nv)
+    nv = cc.strategy == :sum ? sum(Nv) : maximum(Nv)
     msg *= "violations = $nv" * sym
     msg *= worst
     msg *= "."
