@@ -165,7 +165,7 @@ end
 Post-process a distance history (one row per iterate, one column per measure)
 by applying `analyze_step` and `update_violation_count!` to each iterate, as
 done by `ConvergenceMonitorCuttingCriterion` during simulation, with the same
-defaults.
+defaults. The distances must be at least one (see `check_distances`).
 Returns a `Dict` with the distances, status, number of violations, contraction
 factors, target contraction factors and oscillation flags for all iterates.
 """
@@ -181,6 +181,7 @@ function analyze_convergence(
         strategy = :per_measure
     )
 
+    check_distances(distance)
     # Shorthand notation
     θf, θs = theta_fast, theta_slow
     # Preallocate
