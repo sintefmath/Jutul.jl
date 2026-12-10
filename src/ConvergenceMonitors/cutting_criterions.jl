@@ -39,6 +39,8 @@ details. Usually set up with `set_convergence_monitor_cutting_criterion!`.
     # Contraction factor parameters
     slow = 0.9
     fast = 0.1
+    # Absolute tolerance on the distances for detecting oscillations
+    oscillation_tol = DEFAULT_OSCILLATION_TOL
     # Violation counter and limit for timestep cut
     num_violations::Vector{Int} = [0]
     num_violations_cut::Int = 3
@@ -174,7 +176,10 @@ end
 
 function analyze_step(distances, cc::ConvergenceMonitorCuttingCriterion)
 
-    return analyze_step(distances, cc.memory, cc.iteration_target, cc.iteration_buffer, cc.fast, cc.slow, cc.max_iterations_left; its_margin = cc.iteration_margin)
+    return analyze_step(
+        distances, cc.memory, cc.iteration_target, cc.iteration_buffer, cc.fast, cc.slow, cc.max_iterations_left;
+        its_margin = cc.iteration_margin, oscillation_tol = cc.oscillation_tol
+    )
 
 end
 
