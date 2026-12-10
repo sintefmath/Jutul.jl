@@ -50,9 +50,9 @@ end
     update_violation_count!(num_violations, status; strategy = :per_measure)
 
 Update the violation counter given the iterate status from
-`classify_iterate`. With `strategy = :per_measure` or `:total`, the counter of
+`classify_iterate`. With `strategy = :per_measure` or `:sum`, the counter of
 each measure is decreased by one for good and increased by one for bad
-iterates. With `strategy = :overall`, all counters are decreased by one if all
+iterates. With `strategy = :global`, all counters are decreased by one if all
 measures are good and increased by one if any measure is bad. The counters are
 bounded below by zero.
 """
@@ -60,10 +60,10 @@ function update_violation_count!(num_violations, status; strategy = :per_measure
 
     fast = status .== 1
     slow = status .== -1
-    if strategy in (:per_measure, :total)
+    if strategy in (:per_measure, :sum)
         num_violations[fast] .-= 1
         num_violations[slow] .+= 1
-    elseif strategy == :overall
+    elseif strategy == :global
         if all(fast)
             num_violations .-= 1
         elseif any(slow)
@@ -86,7 +86,7 @@ Compute the history of the violation counter from a matrix of iterate statuses
 """
 function count_violations(status; strategy = :per_measure)
 
-    if strategy in (:per_measure, :total)
+    if strategy in (:per_measure, :sum)
         Nv = zeros(Int64, size(status))
     else
         Nv = zeros(Int64, size(status, 1))
