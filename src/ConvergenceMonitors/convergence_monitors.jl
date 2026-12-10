@@ -103,18 +103,34 @@ function count_violations(status; strategy = :per_measure)
 end
 
 """
-    status, θ, θ_target, osc = analyze_step(distances, memory, its_target, its_buffer, theta_fast, theta_slow, N_max; its_margin = 2)
+    n = target_iterations_left(its_target, j, its_buffer)
+
+Number of iterations left to reach the iteration target `its_target` from the
+iterate with zero-based index `j` (j = 0 is the initial guess of the ministep),
+bounded below by `its_buffer`: max(its_target - j + 1, its_buffer). This is the
+number of iterations used to compute the target contraction factor from the
+previous iterate j - 1.
+"""
+target_iterations_left(its_target, j, its_buffer) = max(its_target - j + 1, its_buffer)
+
+"""
+    status, θ, θ_target, osc = analyze_step(distances, memory, its_target, its_buffer, theta_fast, theta_slow, N_max; oscillation_tol = DEFAULT_OSCILLATION_TOL)
 
 Analyze the latest iterate given the distance history (one row per iterate, one
-column per measure). The contraction factor is estimated from the last
-`memory + 1` iterates, and the target contraction factor is computed so that
-convergence is reached in max(its_target - j + 1 - its_margin, its_buffer)
-iterations, where j is the zero-based index of the current iterate. The iterate
-is then classified using `classify_iterate`, with `N_max` as the maximum
-estimated number of iterations left for an ok iterate. For the first iterate,
-θ and θ_target are NaN and the status is ok.
+column per measure). With k = `size(distances, 1)` iterates, the latest iterate
+has zero-based index j = k - 1 (j = 0 is the initial guess of the ministep).
+
+The contraction factor θ is estimated from the last `memory + 1` iterates (see
+`compute_contraction_factor`). The target contraction factor θ_target is the
+contraction needed to converge from iterate j - 1 in
+max(its_target - j + 1, its_buffer) iterations (see `target_iterations_left`).
+Oscillations are detected from the last three iterates with the absolute
+tolerance `oscillation_tol` (see `oscillation`). The iterate is then classified
+using `classify_iterate`, with `N_max` as the maximum estimated number of
+iterations left for an ok iterate. For the first iterate (j = 0), θ and
+θ_target are NaN and all measures are classified as ok.
 """
-function analyze_step(distances, memory, its_target, its_buffer, theta_fast, theta_slow, N_max; its_margin = 2, oscillation_tol = DEFAULT_OSCILLATION_TOL)
+function analyze_step(distances, memory, its_target, its_buffer, theta_fast, theta_slow, N_max; oscillation_tol = DEFAULT_OSCILLATION_TOL)
 
     # Shorthand notation
     θf, θs = theta_fast, theta_slow
@@ -127,10 +143,8 @@ function analyze_step(distances, memory, its_target, its_buffer, theta_fast, the
         status = zeros(Int64, size(distances, 2))
         return status, θ, θt, osc
     end
-    # Remaining iterations to target: max(N - j + 1 - margin, buffer), where
-    # j = k - 1 is the zero-based index of the current iterate. The default
-    # margin of 2 gives max(N - k, buffer).
-    N_target = max(its_target - (k - 1) + 1 - its_margin, its_buffer)
+    # Remaining iterations to target from the zero-based iterate index j = k - 1
+    N_target = target_iterations_left(its_target, k - 1, its_buffer)
     δ = @view distances[max(k - memory, 1):k, :]
     θ, N, θt = compute_contraction_factor(δ, N_target)
     # Check for oscillations
@@ -146,7 +160,7 @@ function analyze_step(distances, memory, its_target, its_buffer, theta_fast, the
 end
 
 """
-    cm = analyze_convergence(distance; memory = 1, target_its = 8, iteration_buffer = 2, iteration_margin = 2, max_iterations_left = 2*target_its, theta_fast = 0.1, theta_slow = 0.9, strategy = :per_measure)
+    cm = analyze_convergence(distance; memory = 1, target_its = 8, iteration_buffer = DEFAULT_ITERATION_BUFFER, max_iterations_left = 2*target_its, theta_fast = 0.1, theta_slow = 0.9, oscillation_tol = DEFAULT_OSCILLATION_TOL, strategy = :per_measure)
 
 Post-process a distance history (one row per iterate, one column per measure)
 by applying `analyze_step` and `update_violation_count!` to each iterate, as
@@ -159,8 +173,7 @@ function analyze_convergence(
         distance;
         memory = 1,
         target_its = 8,
-        iteration_buffer = 2,
-        iteration_margin = 2,
+        iteration_buffer = DEFAULT_ITERATION_BUFFER,
         max_iterations_left = 2 * target_its,
         theta_fast = 0.1,
         theta_slow = 0.9,
@@ -187,7 +200,6 @@ function analyze_convergence(
             θf,
             θs,
             max_iterations_left;
-            its_margin = iteration_margin,
             oscillation_tol = oscillation_tol
         )
         update_violation_count!(Nv_k, view(status, k, :); strategy = strategy)
