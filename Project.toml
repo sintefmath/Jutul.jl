@@ -1,6 +1,6 @@
 name = "Jutul"
 uuid = "2b460a1a-8a2b-45b2-b125-b5c536396eb9"
-version = "0.5.12"
+version = "0.5.13"
 authors = ["Olav Møyner <olav.moyner@gmail.com>"]
 
 [deps]
@@ -106,7 +106,7 @@ SparsityTracing = "0.2.4"
 StaticArrays = "1.5.17"
 Statistics = "1"
 SymRCM = "0.2.1"
-ThreadTeams = "2"
+ThreadTeams = "2.0.1"
 TimerOutputs = "0.5.19,1"
 WriteVTK = "1"
 julia = "1.10"
